@@ -5,8 +5,6 @@ import re
 import subprocess
 import sys
 
-import coloredlogs  # noqa: F401
-
 debug = False
 debug_verbose = False
 
@@ -39,6 +37,7 @@ latency_over_time_name = "latency_over_time"
 specs_name = "specs"
 session_name = "session"
 session_over_time_name = "session_over_time"
+op_metrics_name = "op_metrics"
 
 # column names
 model_title = "Model"
@@ -68,6 +67,7 @@ table_headers = [model_title, *provider_list]
 disable = "disable"
 basic = "basic"
 extended = "extended"
+layout = "layout"
 enable_all = "all"
 
 
@@ -106,7 +106,7 @@ def get_output(command):
 
 
 def find(regex_string):
-    import glob
+    import glob  # noqa: PLC0415
 
     results = glob.glob(regex_string)
     results.sort()
@@ -182,13 +182,13 @@ def parse_single_file(f):
         print("------First run ops map (START)------")
         for key, map in provider_op_map_first_run.items():
             print(key)
-            pp.pprint({k: v for k, v in sorted(map.items(), key=lambda item: item[1], reverse=True)})
+            pp.pprint(dict(sorted(map.items(), key=lambda item: item[1], reverse=True)))
 
         print("------First run ops map (END) ------")
         print("------Second run ops map (START)------")
         for key, map in provider_op_map.items():
             print(key)
-            pp.pprint({k: v for k, v in sorted(map.items(), key=lambda item: item[1], reverse=True)})
+            pp.pprint(dict(sorted(map.items(), key=lambda item: item[1], reverse=True)))
         print("------Second run ops map (END) ------")
 
     if model_run_flag:
@@ -233,7 +233,7 @@ def calculate_trt_op_percentage(trt_op_map, cuda_op_map):
 
     if total_ops == 0:
         print("Error ...")
-        raise
+        raise RuntimeError
 
     if len(trt_op_map) == 0:
         total_cuda_and_cpu_ops = total_ops

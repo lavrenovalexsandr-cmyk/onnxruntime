@@ -1,13 +1,15 @@
 cerberus
-numpy==1.21.6 ; python_version < '3.11'
-numpy==1.24.2 ; python_version >= '3.11'
+numpy==2.2.6; python_version < "3.11"
+numpy==2.4.2; python_version >= "3.11"
 mypy
 pytest
-setuptools>=41.4.0
-wheel>=0.35.1
-git+http://github.com/onnx/onnx.git@e2525550194ce3d8a2c4a3af451c9d9b3ae6650e#egg=onnx
+setuptools==78.1.1
+wheel==0.45.1
 argparse
-sympy==1.12
+sympy==1.14
 flatbuffers
-protobuf==3.20.2
+protobuf==6.33.5
 packaging
+onnxscript==0.6.2
+onnx-ir==0.1.16
+onnx==1.21.0

@@ -17,7 +17,7 @@ using namespace ONNX_NAMESPACE;
 using namespace onnxruntime::common;
 namespace onnxruntime {
 // Add a Cast to convert Input from int64 to int32.
-static NodeArg* CastToInt32(Graph& graph, NodeArg* input, ProviderType provider_type) {
+static NodeArg* CastToInt32(Graph& graph, NodeArg* input, const Node& source_node) {
   auto data_type = input->TypeAsProto()->tensor_type().elem_type();
   if (data_type == ONNX_NAMESPACE::TensorProto_DataType_INT32) {
     return input;
@@ -36,13 +36,13 @@ static NodeArg* CastToInt32(Graph& graph, NodeArg* input, ProviderType provider_
                              "Cast Input from int64 to int32",
                              std::array{input},
                              std::array{&cast32},
+                             source_node,
                              nullptr,
                              kOnnxDomain);
 
   // Add attribute: "to" = 6
   node.AddAttribute("to", int64_t{ONNX_NAMESPACE::TensorProto_DataType_INT32});
-
-  node.SetExecutionProviderType(provider_type);
+  node.SetExecutionProviderType(source_node.GetExecutionProviderType());
   return &cast32;
 }
 
@@ -450,7 +450,7 @@ static NodeArg* ExtractEmbedding(Graph& graph,
   assert(sequence_length > 0);
   assert(hidden_size > 0);
 
-  Initializer old_initializer{*tensor, graph.ModelPath()};
+  Initializer old_initializer{graph, *tensor, graph.ModelPath()};
   auto data_type = tensor->data_type();
 
   ONNX_NAMESPACE::TensorProto initializer;
@@ -465,18 +465,16 @@ static NodeArg* ExtractEmbedding(Graph& graph,
     if (!CheckEmbeddingData(data, batch_size, element_count)) {
       return nullptr;
     }
-
-    initializer.set_raw_data(data, gsl::narrow<size_t>(element_count) * sizeof(float));
+    utils::SetRawDataInTensorProto(initializer, data, gsl::narrow<size_t>(element_count) * sizeof(float));
   } else {  // data_type == ONNX_NAMESPACE::TensorProto_DataType_FLOAT16
     const MLFloat16* data = old_initializer.data<MLFloat16>();
     if (!CheckEmbeddingData(data, batch_size, element_count)) {
       return nullptr;
     }
-
-    initializer.set_raw_data(data, gsl::narrow<size_t>(element_count) * sizeof(MLFloat16));
+    utils::SetRawDataInTensorProto(initializer, data, gsl::narrow<size_t>(element_count) * sizeof(MLFloat16));
   }
 
-  NodeArg& node_arg = graph_utils::AddInitializer(graph, initializer);
+  NodeArg& node_arg = graph_utils::AddInitializerWithOrtValue(graph, initializer);
   modified = true;
   return &node_arg;
 }
@@ -489,9 +487,9 @@ static void CreateEmbedLayernormNode(Graph& graph,
                                      NodeArg* segment_embedding,
                                      Node& layer_norm_node) {
   // Cast input_ids and segment_ids to int32 if needed.
-  input_ids = CastToInt32(graph, input_ids, layer_norm_node.GetExecutionProviderType());
+  input_ids = CastToInt32(graph, input_ids, layer_norm_node);
   if (segment_ids != nullptr && segment_embedding != nullptr) {
-    segment_ids = CastToInt32(graph, segment_ids, layer_norm_node.GetExecutionProviderType());
+    segment_ids = CastToInt32(graph, segment_ids, layer_norm_node);
   }
 
   NodeArg place_holder("", nullptr);
@@ -516,7 +514,7 @@ static void CreateEmbedLayernormNode(Graph& graph,
                                               "fused EmbedLayerNorm subgraphs ",
                                               embed_layer_norm_input_defs,
                                               std::array{layer_norm_node.MutableOutputDefs()[0], &mask_index},
-                                              {}, kMSDomain);
+                                              layer_norm_node, nullptr, kMSDomain);
 
   // Get attribute "epsilon" from "LayerNormalization" node if available. Else, default value
   // will be used.
@@ -825,6 +823,12 @@ Status EmbedLayerNormFusion::ApplyImpl(Graph& graph, bool& modified, int graph_l
         !graph_utils::IsSupportedProvider(layer_norm_node, GetCompatibleExecutionProviders())) {
       continue;
     }
+
+    // The third input (beta) is optional in LayerNormalization-17 of onnx domain. Make sure 3 inputs are available.
+    if (!(layer_norm_node.InputDefs().size() == 3 && layer_norm_node.InputDefs()[2]->Exists())) {
+      continue;
+    }
+
     // Find Attention after LayerNormalization
     const Node* p_attention = graph_utils::FirstChildByType(layer_norm_node, "Attention");
     if (p_attention == nullptr) {

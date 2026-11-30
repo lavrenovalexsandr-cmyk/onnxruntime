@@ -4,6 +4,8 @@
 #include "core/optimizer/insert_cast_transformer.h"
 #include "core/framework/data_types.h"
 #include "core/graph/graph_utils.h"
+#include "core/framework/compute_capability.h"
+#include "core/graph/indexed_sub_graph.h"
 
 using namespace ONNX_NAMESPACE;
 using namespace ::onnxruntime::common;
@@ -32,7 +34,7 @@ onnxruntime::NodeArg* AddCastNode(onnxruntime::Graph& graph,
                                   int64_t to_type,
                                   onnxruntime::ProviderType providerType) {
   // insert cast op to cast input
-  std::string node_name = graph.GenerateNodeName("InsertedCast_" + old_arg->Name());
+  std::string node_name = graph.GenerateNodeName("InsertedPrecisionFreeCast_" + old_arg->Name());
 
   auto* new_arg = &graph.GetOrCreateNodeArg(node_name, new_type);
 
@@ -84,7 +86,9 @@ static bool NodeNeedsInputCastToFp32(const onnxruntime::Node& node) {
 // going to a node that will need a Cast.
 //
 // Return true if all the fp16 inputs and outputs are connected to nodes that will be cast to fp32.
-static bool IsIsolatedFp16NodeOnCpu(const onnxruntime::Node& node, onnxruntime::Graph& graph, const KernelRegistry& cpu_kernel_registry) {
+static bool IsIsolatedFp16NodeOnCpu(const onnxruntime::Node& node, onnxruntime::Graph& graph,
+                                    const KernelRegistry& cpu_kernel_registry,
+                                    const logging::Logger& logger) {
   // we can check if it's an isolated fp16 node
   // if node has input coming from other nodes (only consuming graph inputs or initializers if it doesn't),
   //    does not have a subgraph (would have to alter subgraph inputs if we cast the input to this node),
@@ -211,7 +215,7 @@ static bool IsIsolatedFp16NodeOnCpu(const onnxruntime::Node& node, onnxruntime::
     const KernelCreateInfo* kernel_create_info{};
     const auto lookup_status = cpu_kernel_registry.TryFindKernel(
         kCpuExecutionProvider, node.OpType(), node.Domain(),
-        node.SinceVersion(), type_constraint_map, &kernel_create_info);
+        node.SinceVersion(), type_constraint_map, logger, &kernel_create_info);
     if (lookup_status.IsOK() && kernel_create_info != nullptr) {
       return true;
     }
@@ -220,10 +224,19 @@ static bool IsIsolatedFp16NodeOnCpu(const onnxruntime::Node& node, onnxruntime::
   return false;
 }
 
-static Status ForceSingleNodeCPUFloat16ToFloat32(onnxruntime::Graph& graph, const KernelRegistry& cpu_kernel_registry) {
+// These nodes have an fp16 CPU kernel and were therefore assigned to CPU EP by the partitioner;
+// that assignment has already been recorded.  Clearing the EP is the mechanism that makes
+// NeedInsertCast return true so they get wrapped with fp32 casts like any other unassigned node.
+// Collect their indices so ApplyImpl can skip the on_partition_assignment_fn_ callback for them:
+// the callback is only for nodes that are newly receiving a CPU EP fallback from this transformer,
+// not for nodes whose partitioner assignment is already on record.
+static Status ForceSingleNodeCPUFloat16ToFloat32(onnxruntime::Graph& graph, const KernelRegistry& cpu_kernel_registry,
+                                                 const logging::Logger& logger,
+                                                 InlinedHashSet<NodeIndex>& nodes_with_recorded_cpu_assignment) {
   for (auto& node : graph.Nodes()) {
-    if (IsIsolatedFp16NodeOnCpu(node, graph, cpu_kernel_registry)) {
+    if (IsIsolatedFp16NodeOnCpu(node, graph, cpu_kernel_registry, logger)) {
       // unassign the node so that NeedInsertCast will return true for it, forcing it to fp32
+      nodes_with_recorded_cpu_assignment.insert(node.Index());
       node.SetExecutionProviderType("");
     }
   }
@@ -235,7 +248,8 @@ enum TypeGroup {
   Unknown = -1,
   Bool = 0,
   Integer = 1,
-  Float = 2,
+  Unsigned = 2,
+  Float = 3,
 };
 
 TypeGroup GetTypeGroup(DataType type) {
@@ -243,9 +257,12 @@ TypeGroup GetTypeGroup(DataType type) {
     return Bool;
   }
 
-  if (*type == "tensor(int16)" || *type == "tensor(int32)" || *type == "tensor(int64)" || *type == "tensor(int8)" ||
-      *type == "tensor(uint16)" || *type == "tensor(uint32)" || *type == "tensor(uint64)" || *type == "tensor(uint8)") {
+  if (*type == "tensor(int16)" || *type == "tensor(int32)" || *type == "tensor(int64)" || *type == "tensor(int8)") {
     return Integer;
+  }
+
+  if (*type == "tensor(uint16)" || *type == "tensor(uint32)" || *type == "tensor(uint64)" || *type == "tensor(uint8)") {
+    return Unsigned;
   }
 
   if (*type == "tensor(bfloat16)" || *type == "tensor(double)" || *type == "tensor(float)" || *type == "tensor(float16)") {
@@ -255,6 +272,22 @@ TypeGroup GetTypeGroup(DataType type) {
   return Unknown;
 }
 
+int BitLength(DataType type) {
+  if (*type == "tensor(bool)") {
+    return 1;
+  } else if (*type == "tensor(uint8)" || *type == "tensor(int8)") {
+    return 8;
+  } else if (*type == "tensor(int16)" || *type == "tensor(uint16)" || *type == "tensor(bfloat16)" || *type == "tensor(float16)") {
+    return 16;
+  } else if (*type == "tensor(int32)" || *type == "tensor(uint32)" || *type == "tensor(float)") {
+    return 32;
+  } else if (*type == "tensor(int64)" || *type == "tensor(uint64)" || *type == "tensor(double)") {
+    return 64;
+  } else {
+    return -1;
+  }
+}
+
 /** Transformer to remove duplicate Cast nodes. */
 class RemoveDuplicateCastTransformer : public GraphTransformer {
  public:
@@ -262,6 +295,51 @@ class RemoveDuplicateCastTransformer : public GraphTransformer {
   }
 
  private:
+  static bool UnsafeCast(DataType src_type, DataType dst_type, const Node& node) {
+    // This is not a complete cast optimisation pass, and is more conservative than it could be.
+    // For instance, certain integral -> floating point casts could be optimized but
+    // this is left to an explicit cast optimisation pass.
+
+    // The comparison with "InsertedPrecisionFreeCast_" reflects cast nodes that are inserted by InsertCastTransformer.
+    // Such casts should not be considered as loss of precision - the inserted upcasts (f16 -> f32) and
+    // downcasts (f32 -> f16) are inserted to support kernels when on a CPU EP without F16 support.
+    auto src_type_group = GetTypeGroup(src_type);
+    auto dst_type_group = GetTypeGroup(dst_type);
+    if (Unknown == src_type_group || Unknown == dst_type_group) {
+      return true;
+    }
+
+    // Do not remove any signed -> unsigned cast.
+    if ((src_type_group != Bool && src_type_group != Unsigned) && Unsigned == dst_type_group) {
+      return true;
+    }
+
+    // Do not remove any floating point -> non floating point cast.
+    if (Float == src_type_group && Float != dst_type_group) {
+      return true;
+    }
+
+    auto src_bit_length = BitLength(src_type);
+    auto dst_bit_length = BitLength(dst_type);
+
+    // unsigned integer -> integer cast may overflow if the destination integer is smaller or equal to the source integer.
+    if (Unsigned == src_type_group && Integer == dst_type_group) {
+      return dst_bit_length <= src_bit_length;
+    }
+
+    // integral -> floating cast may overflow if integer cannot be encoded in the mantissa. This check could be more precise.
+    if ((Integer == src_type_group || Unsigned == src_type_group) && Float == dst_type_group) {
+      return dst_bit_length <= src_bit_length;
+    }
+
+    if ((*src_type == "tensor(float16)" && *dst_type == "tensor(bfloat16)") ||
+        (*src_type == "tensor(bfloat16)" && *dst_type == "tensor(float16)")) {
+      return true;
+    }
+
+    return src_bit_length > dst_bit_length && (node.Name().compare(0, 26, "InsertedPrecisionFreeCast_"));
+  }
+
   Status ApplyImpl(Graph& graph, bool& modified, int graph_level, const logging::Logger& logger) const override {
     auto output_args = graph.GetOutputs();
     InlinedHashSet<const onnxruntime::NodeArg*> graph_outputs;
@@ -282,10 +360,13 @@ class RemoveDuplicateCastTransformer : public GraphTransformer {
         //     - it's for non-numeric type casting.
         //     - if the casts are for (high precision -> low precision -> high precision),
         //       since there is actual loss of precision.
+        //     - if the first cast loses precision and a downstream cast targets bool,
+        //       since removing it changes zero/non-zero semantics (e.g., float->int truncation
+        //       before a bool cast). See https://github.com/microsoft/onnxruntime/issues/28089
         // Other cases are OK for this optimization, including below two cases,
         // which are not actual loss of precision:
-        //     - (low precision -> high precision ->low precision)
-        //     - (high precision -> low precision -> lower precision)
+        //     - (low precision -> high precision -> low precision)
+        //     - (high precision -> low precision -> lower precision) when not targeting bool
         // It's possible that there are more than one casts following the first cast,
         // the first cast can be removed only when:
         //     - not providing graph output, and
@@ -293,17 +374,8 @@ class RemoveDuplicateCastTransformer : public GraphTransformer {
         //     - for each consumer cast node, it meets above condition for this optimization.
         auto src_type = node.InputDefs()[0]->Type();
         auto dst_type = node.OutputDefs()[0]->Type();
-        TypeGroup src_type_group = GetTypeGroup(src_type);
-        TypeGroup dst_type_group = GetTypeGroup(dst_type);
-        if (src_type_group == Unknown || dst_type_group == Unknown) {
-          continue;
-        }
 
-        bool loss_precision_cast = false;
-        if (src_type_group > dst_type_group) {
-          loss_precision_cast = true;
-        }
-
+        bool loss_precision_cast = UnsafeCast(src_type, dst_type, node);
         size_t num_children = node.GetOutputEdgesCount();
 
         bool inconsistent_casts = false;
@@ -312,10 +384,7 @@ class RemoveDuplicateCastTransformer : public GraphTransformer {
           if (output_node.OpType() == "Cast") {
             auto src_type1 = output_node.InputDefs()[0]->Type();
             auto dst_type1 = output_node.OutputDefs()[0]->Type();
-            TypeGroup src_type_group1 = GetTypeGroup(src_type1);
-            TypeGroup dst_type_group1 = GetTypeGroup(dst_type1);
-            if (src_type_group1 == Unknown || dst_type_group1 == Unknown ||
-                (loss_precision_cast && dst_type_group1 > src_type_group1)) {
+            if (loss_precision_cast && UnsafeCast(dst_type1, src_type1, output_node)) {
               inconsistent_casts = true;
               break;
             }
@@ -377,15 +446,60 @@ class RemoveDuplicateCastTransformer : public GraphTransformer {
 
         // If all the child nodes are either removed or another Cast node and we're not providing graph output,
         // we can remove this node. Connect those remaining child Cast nodes to current Cast node's input.
+        //
+        // However, we must NOT do this if the first cast loses precision AND any kept child casts to bool.
+        // Bool conversion (non-zero → true, zero → false) interacts badly with lossy intermediate casts
+        // that can map non-zero values to zero, changing the semantics.
+        // For example, Cast(float->int32) -> Cast(int32->bool) must not become Cast(float->bool)
+        // because float->int32 truncates (e.g. -0.1 -> 0 -> false), whereas float->bool would give true.
+        //
+        // We also must NOT do this if any kept Cast child is on a different EP than the current node.
+        // Fusing across EP boundaries can produce a node whose input type is not supported by its EP.
+        // For example, Cast(int64->float, CPU) -> Cast(float->float16, WebGPU) would become
+        // Cast(int64->float16, WebGPU), but WebGPU doesn't support int64 inputs.
+        // See: https://github.com/microsoft/onnxruntime/issues/27291
         if (num_children > 0 && nodes_to_remove.size() + cast_nodes_to_keep.size() == num_children &&
             graph_outputs.find(node.OutputDefs()[0]) == graph_outputs_end) {
-          for (auto& n : cast_nodes_to_keep) {
-            Node& cast_node_to_keep = n;
-            graph.SetNodeArgType(*cast_node_to_keep.MutableInputDefs()[0], *node.InputDefs()[0]->TypeAsProto());
+          // Check that all kept Cast children are on the same EP as the current node.
+          // An empty EP means the node has not been assigned yet (e.g. pre-partitioning or in tests),
+          // so we only flag a cross-EP conflict when both EPs are explicitly assigned and different.
+          bool cross_ep = false;
+          const auto& current_ep = node.GetExecutionProviderType();
+          for (const auto& n : cast_nodes_to_keep) {
+            const Node& kept_node = n;
+            const auto& kept_ep = kept_node.GetExecutionProviderType();
+            if (!current_ep.empty() && !kept_ep.empty() && kept_ep != current_ep) {
+              cross_ep = true;
+              break;
+            }
           }
 
-          removed = graph_utils::RemoveNode(graph, node);
-          modified = true;
+          if (!cross_ep) {
+            // Check if any kept child Cast targets bool when the first cast is lossy.
+            // Bool conversion tests for zero/non-zero, so any lossy intermediate cast
+            // that maps non-zero values to zero (e.g. float truncation) changes the result.
+            bool is_loss_cast_and_child_cast_to_bool = false;
+            if (loss_precision_cast) {
+              for (const auto& n : cast_nodes_to_keep) {
+                const Node& kept_node = n;
+                auto kept_dst_type = kept_node.OutputDefs()[0]->Type();
+                if (kept_dst_type != nullptr && GetTypeGroup(kept_dst_type) == Bool) {
+                  is_loss_cast_and_child_cast_to_bool = true;
+                  break;
+                }
+              }
+            }
+
+            if (!is_loss_cast_and_child_cast_to_bool) {
+              for (auto& n : cast_nodes_to_keep) {
+                Node& cast_node_to_keep = n;
+                graph.SetNodeArgType(*cast_node_to_keep.MutableInputDefs()[0], *node.InputDefs()[0]->TypeAsProto());
+              }
+
+              removed = graph_utils::RemoveNode(graph, node);
+              modified = true;
+            }
+          }
         }
       }
 
@@ -400,8 +514,18 @@ class RemoveDuplicateCastTransformer : public GraphTransformer {
 
 Status InsertCastTransformer::ApplyImpl(onnxruntime::Graph& graph, bool& modified, int graph_level,
                                         const logging::Logger& logger) const {
+  // This transformer implements a targeted fallback policy: any unassigned node with an fp16 input
+  // is rewritten to consume fp32 (via inserted casts) and given a CPU EP assignment.
+  // on_partition_assignment_fn_ is fired to record each such new CPU EP assignment.
+  //
+  // Exception: ForceSingleNodeCPUFloat16ToFloat32 may clear the EP of nodes that were already
+  // assigned to CPU EP by the partitioner (they have an fp16 CPU kernel and got cast-wrapped to
+  // avoid isolated fp16 islands).  Those nodes are tracked here so we can skip the callback —
+  // their assignment was already recorded by the partitioner.
+  InlinedHashSet<NodeIndex> nodes_with_recorded_cpu_assignment;
   if (force_cpu_fp32_)
-    ORT_RETURN_IF_ERROR(ForceSingleNodeCPUFloat16ToFloat32(graph, *cpu_kernel_registries_));
+    ORT_RETURN_IF_ERROR(ForceSingleNodeCPUFloat16ToFloat32(graph, *cpu_kernel_registries_, logger,
+                                                           nodes_with_recorded_cpu_assignment));
 
   GraphViewer graph_viewer(graph);
   auto& order = graph_viewer.GetNodesInTopologicalOrder();
@@ -444,6 +568,16 @@ Status InsertCastTransformer::ApplyImpl(onnxruntime::Graph& graph, bool& modifie
       // Set current node to run on the CPU execution provider
       // Keep in mind that the EP will be empty because NeedInsertCast() already insures that
       node->SetExecutionProviderType(kCpuExecutionProvider);
+
+      // Record the new CPU EP assignment via the partition assignment callback if provided.
+      // Skip nodes in nodes_with_recorded_cpu_assignment: their CPU EP assignment was made by the partitioner
+      // and is already on record; the callback must not fire again for them.
+      if (on_partition_assignment_fn_ && nodes_with_recorded_cpu_assignment.find(node->Index()) == nodes_with_recorded_cpu_assignment.end()) {
+        auto sub_graph = std::make_unique<IndexedSubGraph>();
+        sub_graph->nodes = {node->Index()};
+        ComputeCapability capability(std::move(sub_graph));
+        on_partition_assignment_fn_(graph, capability, kCpuExecutionProvider);
+      }
 
       // Some ONNX operators have an attribute `dtype` which define the output type for these operators
       // (mostly Generator ops like RandomNormal, RandomNormalLike, EyeLike, etc.).

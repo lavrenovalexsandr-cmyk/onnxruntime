@@ -6,6 +6,7 @@
 #include "test/common/tensor_op_test_utils.h"
 #include "test/providers/provider_test_utils.h"
 #include "test/util/include/default_providers.h"
+#include "test/common/cuda_op_test_utils.h"
 
 using namespace ONNX_NAMESPACE;
 using namespace onnxruntime::test;
@@ -120,7 +121,12 @@ void MeanVarianceNormalizationAcrossChannels(bool across_channels, bool normaliz
   test.AddAttribute("normalize_variance", normalize_variance ? one : zero);
   test.AddInput<float>("input", {N, C, H, W}, X);
   test.AddOutput<float>("output", {N, C, H, W}, result);
-  test.Run(OpTester::ExpectResult::kExpectSuccess, "", {kOpenVINOExecutionProvider, kTensorrtExecutionProvider});  // OpenVINO doesn't support MVN operator below opset 9. TensorRT doesn't support opset 8 of MVN operator.
+  // DML currently has known failures in this 4D MVN coverage.
+  // See https://github.com/microsoft/onnxruntime/issues/27933 and remove this exclusion once
+  // that issue is fixed. OpenVINO does not support MVN below opset 9. TensorRT does not
+  // support MVN opset 8.
+  test.Run(OpTester::ExpectResult::kExpectSuccess, "",
+           {kDmlExecutionProvider, kOpenVINOExecutionProvider, kTensorrtExecutionProvider});
 }
 
 void MeanVarianceNormalizationPerChannel(bool across_channels, bool normalize_variance) {
@@ -187,7 +193,12 @@ void MeanVarianceNormalizationPerChannel(bool across_channels, bool normalize_va
   test.AddAttribute("normalize_variance", normalize_variance ? one : zero);
   test.AddInput<float>("input", {N, C, H, W}, X);
   test.AddOutput<float>("output", {N, C, H, W}, result);
-  test.Run(OpTester::ExpectResult::kExpectSuccess, "", {kOpenVINOExecutionProvider, kTensorrtExecutionProvider});  // OpenVINO doesn't support MVN operator below opset 9. TensorRT doesn't support opset 8 of MVN operator.
+  // OpenVINO does not support MVN below opset 9. TensorRT does not support MVN opset 8.
+  // DML currently has known failures in this 4D MVN coverage.
+  // See https://github.com/microsoft/onnxruntime/issues/27933 and remove this exclusion once
+  // that issue is fixed.
+  test.Run(OpTester::ExpectResult::kExpectSuccess, "",
+           {kDmlExecutionProvider, kOpenVINOExecutionProvider, kTensorrtExecutionProvider});
 }
 
 TEST(MVNContribOpTest, MeanVarianceNormalizationCPUTest_Version1_TO_8) {
@@ -202,6 +213,84 @@ TEST(MVNContribOpTest, MeanVarianceNormalizationCPUTest_Version1_TO_8) {
 
   // across_channels: false, normalize_variance: true
   MeanVarianceNormalizationPerChannel(false, true);
+}
+
+TEST(UnfoldTensorOpTest, LastDim) {
+#ifdef USE_CUDA
+  if (NeedSkipIfCudaArchLowerThan(530)) {
+    return;
+  }
+#endif
+
+  std::vector<float> X = {
+      1.0f, 2.0f, 3.0f, 4.0f,
+      5.0f, 6.0f, 7.0f, 8.0f,
+      6.0f, 7.0f, 8.0f, 9.0f};
+
+  std::vector<float> output = {
+      1.0f, 2.0f, 3.0f, 2.0f, 3.0f, 4.0f,
+      5.0f, 6.0f, 7.0f, 6.0f, 7.0f, 8.0f,
+      6.0f, 7.0f, 8.0f, 7.0f, 8.0f, 9.0f};
+
+  OpTester tester("UnfoldTensor", 1, onnxruntime::kMSDomain);
+
+  tester.AddAttribute<int64_t>("size", 3LL);
+  tester.AddInput<float>("input", {3, 4}, X);
+  tester.AddOutput<float>("output", {3, 2, 3}, output);
+
+  std::vector<std::unique_ptr<IExecutionProvider>> execution_providers;
+#ifdef USE_CUDA
+  execution_providers.push_back(DefaultCudaExecutionProvider());
+#endif
+  execution_providers.push_back(DefaultCpuExecutionProvider());
+  tester.Run(OpTester::ExpectResult::kExpectSuccess, "", {}, nullptr, &execution_providers);
+}
+
+TEST(UnfoldTensorOpTest, NormalDim) {
+  if (NeedSkipIfCudaArchLowerThan(530)) {
+    return;
+  }
+
+  std::vector<int64_t> X = {
+      1, 2, 3, 4, 2, 2, 3, 4, 3, 2, 3, 4,
+      4, 6, 7, 8, 5, 6, 7, 8, 6, 6, 7, 8,
+      6, 7, 8, 9, 7, 7, 8, 9, 8, 7, 8, 9,
+      9, 7, 8, 9, 10, 7, 8, 9, 11, 7, 8, 9};
+
+  std::vector<int64_t> output = {
+      1, 2, 3,
+      2, 2, 2,
+      3, 3, 3,
+      4, 4, 4,
+
+      3, 4, 5,
+      2, 6, 6,
+      3, 7, 7,
+      4, 8, 8,
+
+      6, 7, 8,
+      7, 7, 7,
+      8, 8, 8,
+      9, 9, 9,
+
+      8, 9, 10,
+      7, 7, 7,
+      8, 8, 8,
+      9, 9, 9};
+
+  OpTester tester("UnfoldTensor", 1, onnxruntime::kMSDomain);
+  tester.AddAttribute<int64_t>("dim", 1LL);
+  tester.AddAttribute<int64_t>("size", 3LL);
+  tester.AddAttribute<int64_t>("step", 2LL);
+  tester.AddInput<int64_t>("input", {2, 6, 4}, X);
+  tester.AddOutput<int64_t>("output", {2, 2, 4, 3}, output);
+
+  std::vector<std::unique_ptr<IExecutionProvider>> execution_providers;
+#ifdef USE_CUDA
+  execution_providers.push_back(DefaultCudaExecutionProvider());
+#endif
+  execution_providers.push_back(DefaultCpuExecutionProvider());
+  tester.Run(OpTester::ExpectResult::kExpectSuccess, "", {}, nullptr, &execution_providers);
 }
 
 }  // namespace test

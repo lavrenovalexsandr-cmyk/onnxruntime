@@ -598,10 +598,7 @@ struct TensorBase : TBase {
 
   static std::vector<int64_t> GetAdjustedShape(std::vector<int64_t> shape, uint64_t actualSize) {
     auto shapeSize = std::accumulate(
-      std::begin(shape),
-      std::end(shape),
-      static_cast<int64_t>(1),
-      [](const auto& accumulatedValue, const auto& next) {
+      std::begin(shape), std::end(shape), static_cast<int64_t>(1), [](const auto& accumulatedValue, const auto& next) {
         if (next == -1) {
           return accumulatedValue;
         } else {
@@ -876,7 +873,7 @@ struct TensorBase : TBase {
 
     WINML_THROW_HR_IF_TRUE_MSG(
       E_ILLEGAL_METHOD_CALL,
-      std::is_same<T, std::string>::value,
+      (std::is_same<T, std::string>::value),
       "TensorString objects cannot be created from IBuffers!"
     );
   }

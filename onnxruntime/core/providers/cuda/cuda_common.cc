@@ -14,6 +14,7 @@ namespace cuda {
 //   0x04 - pedantic
 constexpr const char* kCudaGemmOptions = "ORT_CUDA_GEMM_OPTIONS";
 
+#ifndef USE_CUDA_MINIMAL
 // Initialize the singleton instance
 HalfGemmOptions HalfGemmOptions::instance;
 
@@ -26,6 +27,7 @@ const HalfGemmOptions* HalfGemmOptions::GetInstance() {
 
   return &instance;
 }
+#endif
 
 }  // namespace cuda
 }  // namespace onnxruntime

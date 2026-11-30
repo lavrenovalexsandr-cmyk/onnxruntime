@@ -10,18 +10,18 @@ import numpy as np
 import pytest
 import torch
 
-from onnxruntime import InferenceSession, SessionOptions
+from onnxruntime import InferenceSession, SessionOptions, get_available_providers
 
 
 class TestTimestampProcessor(unittest.TestCase):
     def generate_model(self, arguments: str):
-        from onnxruntime.transformers.models.whisper.convert_to_onnx import main as whisper_to_onnx
+        from onnxruntime.transformers.models.whisper.convert_to_onnx import main as whisper_to_onnx  # noqa: PLC0415
 
         whisper_to_onnx(arguments.split())
 
     def generate_dataset(self):
-        from datasets import load_dataset
-        from transformers import AutoProcessor
+        from datasets import load_dataset  # noqa: PLC0415
+        from transformers import AutoProcessor  # noqa: PLC0415
 
         processor = AutoProcessor.from_pretrained("openai/whisper-tiny")
         ds = load_dataset("hf-internal-testing/librispeech_asr_dummy", "clean", split="validation")
@@ -50,11 +50,12 @@ class TestTimestampProcessor(unittest.TestCase):
         ort_out = sess.run(None, ort_inputs)
         ort_out_tensor = torch.from_numpy(ort_out[0])
         ort_transcription = processor.batch_decode(
-            ort_out_tensor[0][0].view(1, -1), skip_special_tokens=True, output_offsets=True
+            ort_out_tensor[0][0].view(1, -1), skip_special_tokens=True, output_offsets=True, decode_with_timestamps=True
         )
+        print(ort_transcription)
         expected_transcription = [
             {
-                "text": " Mr. Quilter is the apostle of the middle classes and we are glad to welcome his gospel.",
+                "text": "<|0.00|> Mr. Quilter is the apostle of the middle classes and we are glad to welcome his gospel.<|5.44|>",
                 "offsets": [
                     {
                         "text": " Mr. Quilter is the apostle of the middle classes and we are glad to welcome his gospel.",
@@ -69,6 +70,12 @@ class TestTimestampProcessor(unittest.TestCase):
     def test_timestamp_cpu(self):
         provider = "CPUExecutionProvider"
         self.run_timestamp(provider)
+
+    @pytest.mark.slow
+    def test_timestamp_cuda(self):
+        cuda_provider = "CUDAExecutionProvider"
+        if cuda_provider in get_available_providers():
+            self.run_timestamp(cuda_provider)
 
 
 if __name__ == "__main__":

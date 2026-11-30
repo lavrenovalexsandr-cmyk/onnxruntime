@@ -1,3 +1,5 @@
+##### start trigger Don't edit it manually, Please do edit set-trigger-rules.py ####
+### please do rerun set-trigger-rules.py ###
 trigger:
   branches:
     include:
@@ -24,6 +26,14 @@ pr:
     - BUILD.md
     - 'js/web'
     - 'onnxruntime/core/providers/js'
+#### end trigger ####
+resources:
+  repositories:
+  - repository: 1esPipelines
+    type: git
+    name: 1ESPipelineTemplates/1ESPipelineTemplates
+    ref: refs/tags/release
+
 parameters:
 - name: buildType
   displayName: |-
@@ -37,110 +47,25 @@ parameters:
   default: normal
 
 name: "$(Date:yyyyMMdd)$(Rev:rrr)"  # build number format
-
-stages:
-- stage: IosPackaging_SetCommonVariables
-  dependsOn: []
-
-  variables:
-    skipComponentGovernanceDetection: true
-
-  jobs:
-  - job: j
-    displayName: "Set common variables"
-
+extends:
+  # The pipeline extends the 1ES PT which will inject different SDL and compliance tasks.
+  # For non-production pipelines, use "Unofficial" as defined below.
+  # For productions pipelines, use "Official".
+  template: v1/1ES.Official.PipelineTemplate.yml@1esPipelines
+  parameters:
+    # Update the pool with your team's 1ES hosted pool.
     pool:
-      vmImage: "macOS-13"
+      name: "Azure Pipelines"
+      image: "macOS-15"
+      os: macOS
+    sdl:
+      sourceAnalysisPool:
+        name: onnxruntime-Win-CPU-VS2022-Latest
+        os: windows
+    stages:
 
-    timeoutInMinutes: 5
-
-    steps:
-    - bash: |
-        set -e
-
-        BUILD_TYPE="${{ parameters.buildType }}"
-        BASE_VERSION="$(cat ./VERSION_NUMBER)"
-        SHORT_COMMIT_HASH="$(git rev-parse --short HEAD)"
-        DEV_VERSION="${BASE_VERSION}-dev+$(Build.BuildNumber).${SHORT_COMMIT_HASH}"
-
-        case "${BUILD_TYPE}" in
-          ("release")
-            VERSION="${BASE_VERSION}" ;;
-          ("normal")
-            VERSION="${DEV_VERSION}" ;;
-          (*)
-            echo "Invalid build type: ${BUILD_TYPE}"; exit 1 ;;
-        esac
-
-        # Do not output ##vso[] commands with `set -x` or they may be parsed again and include a trailing quote.
-        set +x
-
-        set_var() {
-          local VAR_NAME=${1:?}
-          local VAR_VALUE=${2:?}
-          echo "##vso[task.setvariable variable=${VAR_NAME};isoutput=true;isreadonly=true]${VAR_VALUE}"
-          echo "${VAR_NAME}: ${VAR_VALUE}"
-        }
-
-        set_var "ORT_POD_VERSION" "${VERSION}"
-      displayName: "Set common variables"
-      name: SetCommonVariables
-
-- template: templates/stages/mac-ios-packaging-build-stage.yml
-  parameters:
-    packageVariant: Mobile
-
-- template: templates/stages/mac-ios-packaging-build-stage.yml
-  parameters:
-    packageVariant: Full
-
-- template: templates/stages/mac-ios-packaging-build-stage.yml
-  parameters:
-    packageVariant: Training
-
-- stage: IosPackaging_TestPackageSwift_Full
-  dependsOn:
-  - IosPackaging_SetCommonVariables
-  - IosPackaging_Build_Full
-
-  jobs:
-  - job: j
-    displayName: "Test Package.swift with full package"
-
-    pool:
-      vmImage: "macOS-13"
-
-    variables:
-      xcodeVersion: "14.3"
-      ortPodVersion: $[stageDependencies.IosPackaging_SetCommonVariables.j.outputs['SetCommonVariables.ORT_POD_VERSION']]
-      skipComponentGovernanceDetection: true
-
-    timeoutInMinutes: 10
-
-    steps:
-    - template: templates/use-xcode-version.yml
+    - template: templates/stages/mac-ios-packaging-build-stage.yml
       parameters:
-        xcodeVersion: ${{ variables.xcodeVersion }}
-
-    - download: current
-      artifact: ios_packaging_artifacts_full
-      displayName: "Download full build artifacts"
-
-    - script: |
-        set -e -x
-        shasum -a 256 "$(Pipeline.Workspace)/ios_packaging_artifacts_full/pod-archive-onnxruntime-c-$(ortPodVersion).zip"
-      displayName: "Print ORT iOS Pod checksum"
-
-    # copy the pod archive to a path relative to Package.swift and set the env var required by Package.swift to use that.
-    # xcodebuild will implicitly use Package.swift and build/run the .testTarget (tests in swift/onnxTests).
-    # once that's done cleanup the copy of the pod zip file
-    - script: |
-        set -e -x
-
-        SIMULATOR_DEVICE_ID=$(set -o pipefail; python3 tools/ci_build/github/apple/get_simulator_device_info.py | jq --raw-output '.device_udid')
-
-        cp "$(Pipeline.Workspace)/ios_packaging_artifacts_full/pod-archive-onnxruntime-c-$(ortPodVersion).zip" swift/
-        export ORT_IOS_POD_LOCAL_PATH="swift/pod-archive-onnxruntime-c-$(ortPodVersion).zip"
-        xcodebuild test -scheme onnxruntime -destination "platform=iOS Simulator,id=${SIMULATOR_DEVICE_ID}"
-        rm swift/pod-archive-onnxruntime-c-$(ortPodVersion).zip
-      displayName: "Test Package.swift usage"
+        buildType: ${{ parameters.buildType }}
+        xcodeVersion: "26.3"
+        iosSimulatorRuntimeVersion: "26.2"

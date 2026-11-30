@@ -13,8 +13,7 @@ namespace onnxruntime {
 class MaxUnpool : public OpKernel {
  public:
   MaxUnpool(const OpKernelInfo& info) : OpKernel(info) {
-    ORT_ENFORCE(info.GetAttrs<int64_t>("kernel_shape", kernel_shape_).IsOK(),
-                "No kernel shape is set.");
+    ORT_THROW_IF_ERROR(info.GetAttrs<int64_t>("kernel_shape", kernel_shape_));
 
     num_inputs_ = OpKernel::Node().InputDefs().size();
 
@@ -31,6 +30,10 @@ class MaxUnpool : public OpKernel {
       strides_.resize(kernel_shape_.size(), 1);
     }
 
+    ORT_ENFORCE(pads_.size() == kernel_shape_.size() * 2,
+                "Pads attribute size must be twice the kernel_shape size. Got: ", pads_.size(),
+                ", expected: ", kernel_shape_.size() * 2);
+
     for (size_t dim = 0; dim < kernel_shape_.size(); ++dim) {
       ORT_ENFORCE(kernel_shape_[dim] > 0);
       ORT_ENFORCE(pads_[dim] < kernel_shape_[dim] && pads_[dim + kernel_shape_.size()] < kernel_shape_[dim],
@@ -38,6 +41,9 @@ class MaxUnpool : public OpKernel {
     }
 
     ORT_ENFORCE(strides_.size() == kernel_shape_.size());
+    for (size_t dim = 0; dim < strides_.size(); ++dim) {
+      ORT_ENFORCE(strides_[dim] > 0, "All stride values must be positive, got: ", strides_[dim]);
+    }
   }
 
   ~MaxUnpool() override = default;

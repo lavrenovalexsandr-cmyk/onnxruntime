@@ -2,12 +2,10 @@
 # Licensed under the MIT License.
 # pylint: disable=C0103
 
-# -*- coding: utf-8 -*-
-#
-# Configuration file for the Sphinx documentation builder.
+"""Configuration file for the Sphinx documentation builder."""
 
 import os
-import shutil  # noqa: F401
+import shutil
 import sys
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "_common"))
@@ -17,7 +15,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "..", "_common"))
 # -- Project information -----------------------------------------------------
 
 project = "Python API"
-copyright = "2018-2023, Microsoft"
+copyright = "2018-2024, Microsoft"
 author = "Microsoft"
 
 # -- General configuration ---------------------------------------------------
@@ -121,13 +119,11 @@ def setup(app):
     this = os.path.abspath(os.path.dirname(__file__))
     dest = os.path.join(this, "model.onnx")
     if not os.path.exists(dest):
-        import urllib.request
+        import urllib.request  # noqa: PLC0415
 
         url = "https://raw.githubusercontent.com/onnx/onnx/master/onnx/backend/test/data/node/test_sigmoid/model.onnx"
         urllib.request.urlretrieve(url, dest)
     loc = os.path.split(dest)[-1]
     if not os.path.exists(loc):
-        import shutil  # noqa: F811
-
         shutil.copy(dest, loc)
     return app

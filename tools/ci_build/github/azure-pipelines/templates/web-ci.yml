@@ -10,7 +10,7 @@ parameters:
 - name: PoolName
   displayName: 'Agent pool name'
   type: string
-  default: 'onnxruntime-Win-CPU-2022'
+  default: 'onnxruntime-Win-CPU-VS2022-Latest'
 - name: PackageName
   displayName: 'Package name'
   type: string
@@ -23,26 +23,30 @@ parameters:
   displayName: 'Build JSEP'
   type: boolean
   default: true
+- name: BuildWebGPU
+  displayName: 'Build WebGPU (EP)'
+  type: boolean
+  default: true
 
 - name: WASMTemplate
   type: string
-  default: win-wasm-ci.yml
-- name: WebTemplate
-  type: string
-  default: win-web-ci.yml
+  default: linux-wasm-ci.yml
 # parameter couldn't be compared by string, so add one boolean parameter.
 - name: UseWebPoolName
   type: boolean
   default: false
-- name: RunWebGpuTests
+- name: RunWebGpuTestsForReleaseBuild
+  type: boolean
+  default: false
+- name: RunWebGpuTestsForDebugBuild
   type: boolean
   default: false
 - name: WebGpuPoolName
   type: string
-  default: ''
+  default: 'onnxruntime-Win2022-VS2022-webgpu-A10'
 - name: WebCpuPoolName
   type: string
-  default: ''
+  default: 'onnxruntime-Win2022-VS2022-webgpu-A10'
 
 - name: ExtraBuildArgs
   displayName: 'Extra build command line arguments'
@@ -53,11 +57,19 @@ parameters:
   type: boolean
   default: false
 
+- name: is1ES
+  displayName: 'Is 1ES pipeline'
+  type: boolean
+  default: false
+
 stages:
 - stage: Precheck_and_extract_commit
   jobs:
   - job: Precheck_and_extract_commit
-    pool: ${{ parameters.PoolName }}
+    pool:
+      name: ${{ parameters.PoolName }}
+      ${{ if or(contains(parameters.PoolName, 'ubuntu'), contains(parameters.PoolName, 'linux')) }}:
+        os: linux
     variables:
       runCodesignValidationInjection: false
     timeoutInMinutes: 30
@@ -65,16 +77,12 @@ stages:
       clean: all
     steps:
     - checkout: self
-      fetchDepth: 1
       submodules: false
     - script: |
-       git submodule sync -- cmake/external/onnx
-       git submodule update --init -- cmake/external/onnx
+        git submodule sync -- cmake/external/onnx
+        git submodule update --init -- cmake/external/onnx
       workingDirectory: '$(Build.SourcesDirectory)'
       displayName: 'Checkout submodule onnx'
-    - task: NodeTool@0
-      inputs:
-        versionSpec: '18.x'
     - template: linux-web-init-and-check.yml
     - task: Bash@3
       displayName: 'Extract commit SHA and save to __commit.txt'
@@ -83,11 +91,18 @@ stages:
         script: |
           echo $(Build.SourceVersion)
           echo $(Build.SourceVersion) > "$(Build.ArtifactStagingDirectory)"/__commit.txt
-    - task: PublishPipelineArtifact@0
-      displayName: 'Publish __commit.txt'
-      inputs:
-        artifactName: '__commit'
-        targetPath: '$(Build.ArtifactStagingDirectory)'
+    - ${{ if eq(parameters.is1ES, false) }}:
+      - task: PublishPipelineArtifact@1
+        displayName: 'Publish __commit.txt'
+        inputs:
+          artifactName: '__commit'
+          targetPath: '$(Build.ArtifactStagingDirectory)'
+    - ${{ if eq(parameters.is1ES, True) }}:
+      - task: 1ES.PublishPipelineArtifact@1
+        displayName: 'Publish __commit.txt'
+        inputs:
+          artifactName: '__commit'
+          targetPath: '$(Build.ArtifactStagingDirectory)'
 
 - stage: Build_wasm_Debug
   dependsOn: Precheck_and_extract_commit
@@ -96,24 +111,31 @@ stages:
     parameters:
       CommitOverride: true
       BuildConfig: 'Debug'
-      ExtraBuildArgs: '--use_extensions --cmake_extra_defines onnxruntime_WEBASSEMBLY_DEFAULT_EXTENSION_FLAGS=ON ${{ parameters.ExtraBuildArgs }}'
+      ExtraBuildArgs: '--enable_wasm_profiling ${{ parameters.ExtraBuildArgs }}'
       PoolName: ${{ parameters.PoolName }}
       BuildJsep: ${{ parameters.BuildJsep }}
+      BuildWebGPU: ${{ parameters.BuildWebGPU }}
       WithCache: ${{ parameters.WithCache }}
+      is1ES: ${{ parameters.is1ES }}
 
 - stage: Build_web_Debug
   dependsOn: Build_wasm_Debug
   jobs:
-  - template: ${{ parameters.WebTemplate }}
+  - template: win-web-ci.yml
     parameters:
       CommitOverride: true
+      is1ES: ${{ parameters.is1ES }}
       BuildConfig: 'Debug'
       NpmPackagingMode: ${{ parameters.NpmPackagingMode }}
       ${{ if eq(parameters.UseWebPoolName, true)}}:
-        PoolName: ${{ parameters.WebCpuPoolName }}
+        ${{ if eq(parameters.RunWebGpuTestsForDebugBuild, true)}}:
+          PoolName: ${{ parameters.WebGpuPoolName }}
+        ${{ else }}:
+          PoolName: ${{ parameters.WebCpuPoolName }}
       ${{ else }}:
         PoolName: ${{ parameters.PoolName }}
       PackageName: ${{ parameters.PackageName }}
+      RunWebGpuTests: ${{ parameters.RunWebGpuTestsForDebugBuild }}
 
 - stage: Build_wasm_Release
   dependsOn: Precheck_and_extract_commit
@@ -122,10 +144,12 @@ stages:
     parameters:
       CommitOverride: true
       BuildConfig: 'Release'
-      ExtraBuildArgs: '--target onnxruntime_webassembly --skip_tests --enable_wasm_api_exception_catching --disable_rtti --use_extensions --cmake_extra_defines onnxruntime_WEBASSEMBLY_DEFAULT_EXTENSION_FLAGS=ON ${{ parameters.ExtraBuildArgs }}'
+      ExtraBuildArgs: '--target onnxruntime_webassembly --skip_tests --disable_rtti ${{ parameters.ExtraBuildArgs }}'
       PoolName: ${{ parameters.PoolName }}
       BuildJsep: ${{ parameters.BuildJsep }}
+      BuildWebGPU: ${{ parameters.BuildWebGPU }}
       WithCache: ${{ parameters.WithCache }}
+      is1ES: ${{ parameters.is1ES }}
 
 - ${{ if eq(parameters.BuildStaticLib, 'true') }}:
   - stage: Build_wasm_Release_static_library
@@ -141,24 +165,26 @@ stages:
         TimeoutInMinutes: 270
         BuildStaticLib: true
         WithCache: ${{ parameters.WithCache }}
+        is1ES: ${{ parameters.is1ES }}
 
 - stage: Build_web_Release
   dependsOn: Build_wasm_Release
   jobs:
-  - template: ${{ parameters.WebTemplate }}
+  - template: win-web-ci.yml
     parameters:
+      is1ES: ${{ parameters.is1ES }}
       CommitOverride: true
       BuildConfig: 'Release'
       NpmPackagingMode: ${{ parameters.NpmPackagingMode }}
       ${{ if eq(parameters.UseWebPoolName, true)}}:
-        ${{ if eq(parameters.RunWebGpuTests, true)}}:
+        ${{ if eq(parameters.RunWebGpuTestsForReleaseBuild, true)}}:
           PoolName: ${{ parameters.WebGpuPoolName }}
         ${{ else }}:
           PoolName: ${{ parameters.WebCpuPoolName }}
       ${{ else }}:
         PoolName: ${{ parameters.PoolName }}
       PackageName: ${{ parameters.PackageName }}
-      RunWebGpuTests: ${{ parameters.RunWebGpuTests }}
+      RunWebGpuTests: ${{ parameters.RunWebGpuTestsForReleaseBuild }}
 
 # Disable BrowserStack test
 # TODO: fix and re-enable in PostMerge test

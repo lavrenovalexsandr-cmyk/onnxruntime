@@ -5,8 +5,9 @@
 
 #include <string>
 #include "core/common/common.h"
-#include "core/common/gsl.h"
+#include <gsl/gsl>
 #include "core/common/inlined_containers.h"
+#include "core/framework/node_unit.h"
 #include "core/graph/basic_types.h"
 
 #if !defined(ORT_MINIMAL_BUILD)
@@ -14,7 +15,9 @@
 #endif
 
 namespace onnxruntime {
-
+namespace logging {
+class Logger;
+}
 class GraphViewer;
 class Node;
 
@@ -28,9 +31,11 @@ struct OpVersionsAndSelector {
   using OpVersionsMap = std::unordered_map<std::string, std::vector<ONNX_NAMESPACE::OperatorSetVersion>>;
 
   OpVersionsAndSelector(const OpVersionsMap& ops_and_versions_in,
-                        std::unique_ptr<NodeGroupSelector> selector_in)
-      : op_versions_map{ops_and_versions_in},
-        selector{std::move(selector_in)} {}
+                        std::unique_ptr<NodeGroupSelector> selector_in);
+
+  // Destructor defined out-of-line so NodeGroupSelector is complete when
+  // unique_ptr<NodeGroupSelector> is destroyed (required by libc++).
+  ~OpVersionsAndSelector();
 
   OpVersionsMap op_versions_map;
   std::unique_ptr<NodeGroupSelector> selector;
@@ -41,7 +46,11 @@ struct OpVersionsAndSelector {
 // class that manages a set of node group selectors
 class Selectors {
  public:
-  Selectors() = default;
+  // Constructor/destructor defined out-of-line so NodeGroupSelector is
+  // complete when unique_ptr<NodeGroupSelector> is destroyed (required
+  // by libc++, which checks completeness at the point of the destructor).
+  Selectors();
+  ~Selectors();
 
   // register a selector for the specified ops.
   void RegisterSelector(const OpVersionsAndSelector::OpVersionsMap& ops_and_versions_in,
@@ -61,10 +70,11 @@ class Selectors {
 class SelectorManager {
  public:
   SelectorManager();
+  ~SelectorManager();
 
   // Methods that finds and returns a vector of QDQ::NodeGroup in a given graph
   // Can be used in QDQ support in different EPs
-  std::vector<NodeGroup> GetQDQSelections(const GraphViewer& graph_viewer) const;
+  std::vector<NodeGroup> GetQDQSelections(const GraphViewer& graph_viewer, const logging::Logger& logger) const;
 
  private:
   Selectors qdq_selectors_;
@@ -78,11 +88,16 @@ class SelectorManager {
   ORT_DISALLOW_COPY_ASSIGNMENT_AND_MOVE(SelectorManager);
 };
 
-// Checks whether the provided DQ nodes are valid for forming a QDQ node group with the provided target node.
-// Returns successful status if so, failed status with reason otherwise.
-Status ValidateNodeGroupDQNodes(const GraphViewer& graph_viewer,
-                                const Node& target_node,
-                                gsl::span<const Node* const> dq_nodes);
+// Get all the nodes in the given graph_viewer as NodeUnits (SingleNode or QDQGroup)
+// And return a map to quick query the NodeUnit which contains the given Node,
+// Note, the value of the map is owned by the vector of std::unique_ptr<NodeUnit>
+//
+// TODO: The overall QDQ setup needs refactoring to separate out generic functionality from optimizer specific
+// functionality.
+// We currently have a bit of a mess with generic things like this to get all the node units being in the optimizer
+// library whereas it should be able to be used by an EP with no dependency on optimizers.
+std::pair<std::vector<std::unique_ptr<NodeUnit>>, std::unordered_map<const Node*, const NodeUnit*>>
+GetAllNodeUnits(const GraphViewer& graph_viewer, const logging::Logger& logger);
 
 }  // namespace QDQ
 }  // namespace onnxruntime

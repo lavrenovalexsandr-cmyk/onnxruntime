@@ -36,26 +36,25 @@ custom_autograd_function_enabler = Enabler()
 
 # Legacy API to enable the custom autograd, keep its name with default value for compatibility.
 def enable_custom_autograd_support(to_enable=True):
-    import atexit
+    import atexit  # noqa: PLC0415
 
-    from torch.onnx import register_custom_op_symbolic, unregister_custom_op_symbolic
+    from torch.onnx import register_custom_op_symbolic, unregister_custom_op_symbolic  # noqa: PLC0415
 
-    from onnxruntime.capi._pybind_state import (
+    from onnxruntime.capi._pybind_state import (  # noqa: PLC0415
         register_backward_runner,
         register_forward_runner,
         unregister_python_functions,
     )
-    from onnxruntime.training.ortmodule.torch_cpp_extensions import torch_interop_utils
+    from onnxruntime.training.ortmodule.torch_cpp_extensions import torch_interop_utils  # noqa: PLC0415
 
-    from ._custom_autograd_function_exporter import _export
+    from ._custom_autograd_function_exporter import _export  # noqa: PLC0415
 
     if to_enable is True and custom_autograd_function_enabler.state is False:
         if custom_autograd_function_enabler.already_enabled is False:
             # Initialize static objects needed to run custom autograd.Function's.
-            from ._custom_autograd_function_runner import call_python_backward_function, call_python_forward_function
 
-            register_forward_runner(call_python_forward_function)
-            register_backward_runner(call_python_backward_function)
+            register_forward_runner(torch_interop_utils.get_custom_function_forward_runner())
+            register_backward_runner(torch_interop_utils.get_custom_function_backward_runner())
 
             # Unregister all python functions automatically upon normal interpreter termination.
             atexit.register(unregister_python_functions)

@@ -269,15 +269,17 @@ static void IOTypeConstraintHelper(const ONNX_NAMESPACE::FunctionProto& onnx_fun
 
 std::unique_ptr<ONNX_NAMESPACE::OpSchema> CreateSchema(const std::string& function_domain,
                                                        const std::string& function_name,
-                                                       const InlinedHashMap<std::string, const ONNX_NAMESPACE::FunctionProto*>& model_local_functions,
+                                                       const std::string& function_overload,
+                                                       const std::unordered_map<std::string, const ONNX_NAMESPACE::FunctionProto*>& model_local_functions,
                                                        const std::unordered_map<std::string, int>& domain_version_map,
                                                        const SchemaRegistryManager& schema_registry,
                                                        const logging::Logger& logger,
                                                        bool allow_released_opsets_only) {
-  std::string func_identifier = function_utils::GetFunctionIdentifier(function_domain, function_name);
+  std::string func_identifier = function_utils::GetFunctionIdentifier(function_domain, function_name, function_overload);
   auto iter = model_local_functions.find(func_identifier);
   if (iter == model_local_functions.end()) {
-    ORT_THROW("The given function name: ", function_name, ", domain: ", function_domain, " is not found in model local functions");
+    ORT_THROW("The given function name: ", function_name, ", domain: ", function_domain,
+              ", overload: ", function_overload, " is not found in model local functions");
   }
 
   auto* onnx_func_proto = iter->second;
@@ -315,6 +317,7 @@ std::unique_ptr<ONNX_NAMESPACE::OpSchema> CreateSchema(const std::string& functi
       schema_registry.GetLastReleasedOpsetVersions(false);
 
   std::unordered_map<std::string, int> func_domain_to_version;
+  func_domain_to_version.reserve(onnx_func_proto->opset_import().size());
   for (auto& opSet : onnx_func_proto->opset_import()) {
     const auto& domain = opSet.domain();
     const auto version = gsl::narrow_cast<int>(opSet.version());
@@ -332,18 +335,16 @@ std::unique_ptr<ONNX_NAMESPACE::OpSchema> CreateSchema(const std::string& functi
     }
   }
 
+  // Instantiate once and reuse for all shape inference calls.
+  constexpr bool check_type_true = true;
+  constexpr int error_mode_throw = 1;
+  constexpr bool enable_data_propagation_false = false;
+  static const ONNX_NAMESPACE::ShapeInferenceOptions inference_options{check_type_true, error_mode_throw, enable_data_propagation_false};
+
+  // model_local_functions is a member of Model instance and will be alive at the time this is invoked.
   op_schema->TypeAndShapeInferenceFunction(
-      [onnx_func_proto, func_domain_to_version, &model_local_functions](ONNX_NAMESPACE::InferenceContext& ctx) {
-        auto schema_registry = ONNX_NAMESPACE::OpSchemaRegistry::Instance();
-
-        constexpr bool check_type_true = true;
-        constexpr int error_mode_throw = 1;
-        constexpr bool enable_data_propagation_false = false;
-        ONNX_NAMESPACE::ShapeInferenceOptions options{check_type_true, error_mode_throw, enable_data_propagation_false};
-
-        std::unordered_map<std::string, const ONNX_NAMESPACE::FunctionProto*> map_copy(model_local_functions.begin(),
-                                                                                       model_local_functions.end());
-        std::unordered_map<std::string, TensorShapeProto> empty_map;
+      [onnx_func_proto, func_domain_to_version = std::move(func_domain_to_version), &model_local_functions](ONNX_NAMESPACE::InferenceContext& ctx) {
+        auto* schema_registry = ONNX_NAMESPACE::OpSchemaRegistry::Instance();
 
         // https://github.com/microsoft/onnxruntime/issues/17061
         // We are passing a nullptr for the symbol table, because symbol table must be global
@@ -351,8 +352,8 @@ std::unique_ptr<ONNX_NAMESPACE::OpSchema> CreateSchema(const std::string& functi
         // the same symbolic shapes and are marked for memory re-use. This is a Temp fix.
         constexpr ONNX_NAMESPACE::shape_inference::SymbolTableImpl* symbolTable = nullptr;
         ONNX_NAMESPACE::shape_inference::InferShapeForFunctionNode(*onnx_func_proto, func_domain_to_version,
-                                                                   schema_registry, ctx, options, map_copy,
-                                                                   symbolTable, &empty_map);
+                                                                   schema_registry, ctx, inference_options, model_local_functions,
+                                                                   symbolTable, nullptr);
       });
 
   op_schema->Finalize();
@@ -374,7 +375,8 @@ class Inliner {
   // Replace given name with a unique version of the name, and cache the
   // renaming-binding in current scope.
   void make_unique(std::string& name) {
-    auto new_name = prefix_ + name;
+    auto new_name{prefix_};
+    new_name.append("_").append(name);
     auto& current_scope = rename_scopes_.back();
     current_scope[name] = new_name;
     name = std::move(new_name);
@@ -411,7 +413,7 @@ class Inliner {
       std::string rename_as = actuals.Get(i);
       if constexpr (isOutput) {
         if (rename_as.empty())
-          rename_as.assign(prefix_).append(formal);
+          rename_as.assign(prefix_).append("_").append(formal);
       }
       current_scope[formal] = rename_as;
       if (!rename_as.empty())
@@ -421,7 +423,7 @@ class Inliner {
       std::string& formal = *formals.Mutable(i);
       std::string rename_as;
       if constexpr (isOutput) {
-        rename_as.assign(prefix_).append(formal);
+        rename_as.assign(prefix_).append("_").append(formal);
       }
       current_scope[formal] = rename_as;
       if (!rename_as.empty())
@@ -432,7 +434,7 @@ class Inliner {
   // Process a node:
   void transform(NodeProto& n) {
     if (!n.name().empty())
-      n.set_name(prefix_ + n.name());
+      n.set_name(prefix_ + "_" + n.name());
 
     for (auto& x : *n.mutable_input()) {
       rename(x, false);

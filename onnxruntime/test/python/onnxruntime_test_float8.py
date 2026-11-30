@@ -23,7 +23,7 @@ import onnxruntime
 if platform.system() == "Windows" and sys.version_info[:2] >= (3, 8):
     os.add_dll_directory(os.getcwd())
 
-available_providers = [provider for provider in onnxruntime.get_available_providers()]
+available_providers = list(onnxruntime.get_available_providers())
 
 
 class TestInferenceSession(unittest.TestCase):
@@ -334,7 +334,7 @@ class TestInferenceSession(unittest.TestCase):
         ]
     )
     @unittest.skipIf(not hasattr(TensorProto, "FLOAT8E4M3FN"), reason="needs onnx>=1.14.0")
-    @unittest.skipIf("CUDAExecutionProvider" not in available_providers, reason="Not running on CUDA.")
+    @unittest.skipIf("CUDAExecutionProvider" not in available_providers, reason="Not running without CUDA.")
     def test_model_cast_cast_cuda(self, name: str, float_name: str, saturate: int, provider: str):
         so = onnxruntime.SessionOptions()
         so.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
@@ -354,8 +354,7 @@ class TestInferenceSession(unittest.TestCase):
             assert_allclose(expect, y)
         except AssertionError as e:
             raise AssertionError(
-                f"Discrepancies with name={name}, float_name={float_name}, "
-                f"saturate={saturate}\nexpect={expect}\ny={y}"
+                f"Discrepancies with name={name}, float_name={float_name}, saturate={saturate}\nexpect={expect}\ny={y}"
             ) from e
         self.assertEqual(expect.shape, y.shape)
         self.assertEqual(expect.dtype, y.dtype)
@@ -373,7 +372,7 @@ class TestInferenceSession(unittest.TestCase):
         ]
     )
     @unittest.skipIf(not hasattr(TensorProto, "FLOAT8E4M3FN"), reason="needs onnx>=1.14.0")
-    @unittest.skipIf("CUDAExecutionProvider" not in available_providers, reason="Not running on CUDA.")
+    @unittest.skipIf("CUDAExecutionProvider" not in available_providers, reason="Not running without CUDA.")
     def test_model_cast_cast_cuda_ortvalue(self, name: str, float_name: str, saturate: int, provider: str):
         so = onnxruntime.SessionOptions()
         so.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
@@ -394,8 +393,7 @@ class TestInferenceSession(unittest.TestCase):
             assert_allclose(expect, y)
         except AssertionError as e:
             raise AssertionError(
-                f"Discrepancies with name={name}, float_name={float_name}, "
-                f"saturate={saturate}\nexpect={expect}\ny={y}"
+                f"Discrepancies with name={name}, float_name={float_name}, saturate={saturate}\nexpect={expect}\ny={y}"
             ) from e
         self.assertEqual(expect.shape, y.shape)
         self.assertEqual(expect.dtype, y.dtype)
@@ -608,8 +606,7 @@ class TestInferenceSession(unittest.TestCase):
             if not saturate:
                 return
             raise AssertionError(
-                f"Discrepancies with name={name}, float_name={float_name}, "
-                f"saturate={saturate}\nexpect={expect}\ny={y}"
+                f"Discrepancies with name={name}, float_name={float_name}, saturate={saturate}\nexpect={expect}\ny={y}"
             ) from e
         self.assertEqual(expect.shape, y.shape)
         self.assertEqual(expect.dtype, y.dtype)
@@ -627,7 +624,7 @@ class TestInferenceSession(unittest.TestCase):
         ]
     )
     @unittest.skipIf(not hasattr(TensorProto, "FLOAT8E4M3FN"), reason="needs onnx>=1.14.0")
-    @unittest.skipIf("CUDAExecutionProvider" not in available_providers, reason="Not running on CUDA.")
+    @unittest.skipIf("CUDAExecutionProvider" not in available_providers, reason="Not running without CUDA.")
     def test_model_qdq_cuda(self, name: str, float_name: str, saturate: int, provider: str):
         so = onnxruntime.SessionOptions()
         so.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
@@ -693,7 +690,7 @@ class TestInferenceSession(unittest.TestCase):
         self.assertEqual(expect.shape, y.shape)
         self.assertEqual(expect.dtype, y.dtype)
 
-    @unittest.skipIf("CUDAExecutionProvider" not in available_providers, reason="Not running on CUDA.")
+    @unittest.skipIf("CUDAExecutionProvider" not in available_providers, reason="Not running without CUDA.")
     def test_compare_cpu_cuda_e4m3fn(self):
         folder = os.path.join(os.path.dirname(__file__), "..", "testdata", "float8")
         model = os.path.join(folder, "te.cast_fp8_1_fp32.onnx")

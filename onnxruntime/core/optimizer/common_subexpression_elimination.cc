@@ -4,6 +4,7 @@
 #include "common_subexpression_elimination.h"
 #include "core/optimizer/utils.h"
 #include "core/graph/graph_utils.h"
+#include "core/framework/tensorprotoutils.h"
 
 #include <memory>
 #include <type_traits>
@@ -170,6 +171,23 @@ bool AreRangesEqual(const Range& lhs, const Range& rhs) {
          std::equal(lhs.begin(), lhs.end(), rhs.begin());
 }
 
+// Check if two tensor attributes are equal scalar tensors, mainly to support ConstantOfShape Op.
+bool AreScalarTensorAttributeEqual(const ONNX_NAMESPACE::TensorProto& lhs_t, const ONNX_NAMESPACE::TensorProto& rhs_t) {
+  if (!(utils::HasDataType(lhs_t) && utils::HasDataType(rhs_t) && lhs_t.data_type() == rhs_t.data_type() &&
+        lhs_t.dims_size() == 1 && rhs_t.dims_size() == 1 && lhs_t.dims()[0] == 1 && rhs_t.dims()[0] == 1)) {
+    return false;
+  }
+  if (utils::HasString(lhs_t)) {
+    return AreRangesEqual(lhs_t.string_data(), rhs_t.string_data());
+  }
+  std::vector<uint8_t> unpacked_lhs_tensor, unpacked_rhs_tensor;
+  if (!utils::UnpackInitializerData(lhs_t, unpacked_lhs_tensor).IsOK() ||
+      !utils::UnpackInitializerData(rhs_t, unpacked_rhs_tensor).IsOK()) {
+    return false;
+  }
+  return unpacked_lhs_tensor == unpacked_rhs_tensor;
+}
+
 bool AreEqual(const ONNX_NAMESPACE::AttributeProto& lhs, const ONNX_NAMESPACE::AttributeProto& rhs) {
   if (&lhs == &rhs) {
     return true;
@@ -193,6 +211,7 @@ bool AreEqual(const ONNX_NAMESPACE::AttributeProto& lhs, const ONNX_NAMESPACE::A
     case onnx::AttributeProto_AttributeType_STRINGS:
       return AreRangesEqual(lhs.strings(), rhs.strings());
     case onnx::AttributeProto_AttributeType_TENSOR:
+      return AreScalarTensorAttributeEqual(lhs.t(), rhs.t());
     case onnx::AttributeProto_AttributeType_GRAPH:
     case onnx::AttributeProto_AttributeType_SPARSE_TENSOR:
     case onnx::AttributeProto_AttributeType_TYPE_PROTO:
@@ -205,6 +224,23 @@ bool AreEqual(const ONNX_NAMESPACE::AttributeProto& lhs, const ONNX_NAMESPACE::A
   }
 
   return false;
+}
+
+// Support scalar tensor attribute only for now.
+std::size_t GetTensorAttributeHash(const ONNX_NAMESPACE::TensorProto& attr_t) {
+  std::size_t hash = 0;
+  if (utils::HasDataType(attr_t) && attr_t.dims_size() == 1 && attr_t.dims()[0] == 1) {
+    UpdateHash(attr_t.data_type(), hash);
+    if (utils::HasString(attr_t)) {
+      UpdateHashWithContainer(attr_t.string_data(), hash);
+    } else {
+      std::vector<uint8_t> unpacked_tensor;
+      if (utils::UnpackInitializerData(attr_t, unpacked_tensor).IsOK()) {
+        UpdateHashWithContainer(unpacked_tensor, hash);
+      }
+    }
+  }
+  return hash;
 }
 
 std::size_t GetAttributeHash(const ONNX_NAMESPACE::AttributeProto& attr) {
@@ -233,6 +269,8 @@ std::size_t GetAttributeHash(const ONNX_NAMESPACE::AttributeProto& attr) {
       UpdateHashWithContainer(attr.strings(), hash);
       break;
     case onnx::AttributeProto_AttributeType_TENSOR:
+      UpdateHash(attr.t(), &GetTensorAttributeHash, hash);
+      break;
     case onnx::AttributeProto_AttributeType_GRAPH:
     case onnx::AttributeProto_AttributeType_SPARSE_TENSOR:
     case onnx::AttributeProto_AttributeType_TYPE_PROTO:
@@ -324,7 +362,8 @@ bool IsNodeSupported(const Node& node) {
   // would result in it having multiple consumers for its output, and it being used in multiple QDQ node groups.
   return !node.ContainsSubgraph() &&
          optimizer_utils::IsOperationDeterministic(node.Domain(), node.OpType()) &&
-         !(node.Domain() == kOnnxDomain && node.OpType() == "DequantizeLinear");
+         !(node.Domain() == kOnnxDomain && node.OpType() == "DequantizeLinear") &&
+         !(node.Domain() == kMSDomain && node.OpType() == "DequantizeLinear");
 }
 }  // namespace
 
@@ -365,7 +404,13 @@ Status CommonSubexpressionElimination::ApplyImpl(Graph& graph, bool& modified, i
 
   for (NodeIndex node_index : node_topology_list) {
     Node* node = graph.GetNode(node_index);
-    if (node == nullptr)
+
+    // In the context of a model containing EPContext nodes, it's highly unlikely that two EPContext nodes will
+    // produce the same results.
+    // Furthermore, the EquivalenceClass constructor includes the node and all its attributes in the hash calculation,
+    // which can be particularly time-consuming when the "ep_cache_context" attribute contains a large binary blob.
+    // Therefore, EPContext nodes are excluded from this process.
+    if (node == nullptr || node->OpType() == "EPContext")
       continue;
 
     ORT_RETURN_IF_ERROR(Recurse(*node, modified, graph_level, logger));
@@ -415,7 +460,12 @@ Status CommonSubexpressionElimination::ApplyImpl(Graph& graph, bool& modified, i
 
   for (NodeIndex node_index : node_topology_list) {
     Node* node = graph.GetNode(node_index);
-    if (node == nullptr)
+    // In the context of a model containing EPContext nodes, it's highly unlikely that two EPContext nodes will
+    // produce the same results.
+    // Furthermore, the EquivalenceClass constructor includes the node and all its attributes in the hash calculation,
+    // which can be particularly time-consuming when the "ep_cache_context" attribute contains a large binary blob.
+    // Therefore, EPContext nodes are excluded from this process.
+    if (node == nullptr || node->OpType() == "EPContext")
       continue;
 
     bool node_output_replaced = false;
@@ -435,7 +485,8 @@ Status CommonSubexpressionElimination::ApplyImpl(Graph& graph, bool& modified, i
 
       if (graph_outputs.count(output_def) > 0) {
         // Currently, we don't support eliminating the graph's outputs.
-        LOGS(logger, VERBOSE) << "Not eliminating output " << output_def->Name() << " of node " << node->Name() << "[" << node->OpType() << "] because it's the graph's output.";
+        LOGS(logger, VERBOSE) << "Not eliminating output " << output_def->Name() << " of node " << node->Name()
+                              << "[" << node->OpType() << "] because it's the graph's output.";
         continue;
       }
 

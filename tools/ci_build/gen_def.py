@@ -9,17 +9,17 @@ def parse_arguments():
     parser.add_argument("--output", required=True, help="output file")
     parser.add_argument("--output_source", required=True, help="output file")
     parser.add_argument("--version_file", required=True, help="VERSION_NUMBER file")
-    parser.add_argument("--style", required=True, choices=["gcc", "vc", "xcode"])
+    parser.add_argument("--style", required=True, choices=["gcc", "vc", "xcode", "aix"])
     parser.add_argument("--config", required=True, nargs="+")
     return parser.parse_args()
 
 
 args = parse_arguments()
-print("Generating symbol file for %s" % str(args.config))
+print(f"Generating symbol file for {args.config!s}")
 with open(args.version_file) as f:
     VERSION_STRING = f.read().strip()
 
-print("VERSION:%s" % VERSION_STRING)
+print(f"VERSION:{VERSION_STRING}")
 
 symbols = set()
 for c in args.config:
@@ -38,19 +38,21 @@ with open(args.output, "w") as file:
     if args.style == "vc":
         file.write("LIBRARY\n")
         file.write("EXPORTS\n")
-    elif args.style == "xcode":
-        pass  # xcode compile don't has any header.
+    elif args.style in ["xcode", "aix"]:
+        pass  # Both xcode and AIX export files don't need a specific header.
     else:
-        file.write("VERS_%s {\n" % VERSION_STRING)
+        file.write(f"VERS_{VERSION_STRING} {{\n")
         file.write(" global:\n")
 
     for symbol in symbols:
         if args.style == "vc":
-            file.write(" %s @%d\n" % (symbol, symbol_index))
+            file.write(f" {symbol} @{symbol_index}\n")
         elif args.style == "xcode":
-            file.write("_%s\n" % symbol)
+            file.write(f"_{symbol}\n")
+        elif args.style == "aix":
+            file.write(f"{symbol}\n")  # AIX just needs the name
         else:
-            file.write("  %s;\n" % symbol)
+            file.write(f"  {symbol};\n")
         symbol_index += 1
 
     if args.style == "gcc":
@@ -67,7 +69,21 @@ with open(args.output_source, "w") as file:
 
         # external symbols are removed, xnnpack ep will be created via the standard ORT API.
         # https://github.com/microsoft/onnxruntime/pull/11798
-        if c not in ("vitisai", "winml", "cuda", "rocm", "migraphx", "qnn", "snpe", "xnnpack", "cann", "dnnl"):
+        if c not in (
+            "vitisai",
+            "winml",
+            "cuda",
+            "migraphx",
+            "qnn",
+            "snpe",
+            "xnnpack",
+            "cann",
+            "dnnl",
+            "tensorrt",
+            "azure",
+            "webgpu",
+            "nv_tensorrt_rtx",
+        ):
             file.write(f"#include <core/providers/{c}/{c}_provider_factory.h>\n")
     file.write("void* GetFunctionEntryByName(const char* name){\n")
     for symbol in symbols:

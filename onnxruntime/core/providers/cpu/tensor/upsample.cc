@@ -1,10 +1,12 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-#include "core/common/safeint.h"
-#include "core/platform/threadpool.h"
 #include "core/providers/cpu/tensor/upsample.h"
+#include "core/common/safeint.h"
+#include <limits>
+#include "core/platform/threadpool.h"
 #include "core/providers/cpu/tensor/upsample_antialias.h"
+
 using namespace onnxruntime::common;
 using namespace std;
 using onnxruntime::narrow;
@@ -94,8 +96,8 @@ UpsampleNearestSetupInputMappings(int64_t n_dim,
                                   const TensorShape& input_shape,
                                   const TensorShape& output_shape,
                                   const std::vector<int64_t>& input_dim_factor,
-                                  const vector<float>& scales,
-                                  const vector<float>& roi,
+                                  gsl::span<const float> scales,
+                                  gsl::span<const float> roi,
                                   bool extrapolation_enabled,
                                   const GetOriginalCoordinateFunc& get_original_coordinate,
                                   const GetNearestPixelFunc& get_nearest_pixel) {
@@ -141,8 +143,8 @@ static Status UpsampleNearestImpl(const T* input,
                                   T* output,
                                   const TensorShape& input_shape,
                                   const TensorShape& output_shape,
-                                  const vector<float>& scales,
-                                  const vector<float>& roi,
+                                  gsl::span<const float> scales,
+                                  gsl::span<const float> roi,
                                   bool extrapolation_enabled,
                                   const T extrapolation_value,
                                   const GetOriginalCoordinateFunc& get_original_coordinate,
@@ -285,8 +287,8 @@ static Status UpsampleNearest(const T* input,
                               T* output,
                               const TensorShape& input_shape,
                               const TensorShape& output_shape,
-                              const vector<float>& scales,
-                              const vector<float>& roi,
+                              gsl::span<const float> scales,
+                              gsl::span<const float> roi,
                               bool is_resize,
                               bool extrapolation_enabled,
                               T extrapolation_value,
@@ -412,7 +414,7 @@ BilinearParams SetupUpsampleBilinear(const int32_t input_height,
                                      const int32_t output_width,
                                      const float height_scale,
                                      const float width_scale,
-                                     const std::vector<float>& roi,
+                                     gsl::span<const float> roi,
                                      AllocatorPtr& alloc,
                                      const GetOriginalCoordinateFunc& get_original_coordinate,
                                      const bool is_nchw) {
@@ -518,7 +520,7 @@ BilinearParamsInteger SetupUpsampleBilinearInteger(const int32_t input_height,
                                                    const int32_t output_width,
                                                    const float height_scale,
                                                    const float width_scale,
-                                                   const std::vector<float>& roi,
+                                                   gsl::span<const float> roi,
                                                    AllocatorPtr& alloc,
                                                    const GetOriginalCoordinateFunc& get_original_coordinate,
                                                    const bool is_nchw) {
@@ -650,7 +652,7 @@ static TrilinearParams SetupUpsampleTrilinear(int64_t input_depth,
                                               float depth_scale,
                                               float height_scale,
                                               float width_scale,
-                                              const std::vector<float>& roi,
+                                              gsl::span<const float> roi,
                                               AllocatorPtr& alloc,
                                               const GetOriginalCoordinateFunc& get_original_coordinate) {
   TrilinearParams p;
@@ -796,7 +798,7 @@ void UpsampleTrilinear(int64_t batch_size,
                        float depth_scale,
                        float height_scale,
                        float width_scale,
-                       const std::vector<float>& roi,
+                       gsl::span<const float> roi,
                        bool use_extrapolation,
                        float extrapolation_value,
                        const T* XdataBase,
@@ -929,7 +931,7 @@ void ResizeBiCubic(int64_t batch_size,
                    bool use_extrapolation,
                    float extrapolation_value,
                    bool exclude_outside,
-                   const std::vector<float>& roi,
+                   gsl::span<const float> roi,
                    const T* Xdata,
                    T* Ydata,
                    const GetOriginalCoordinateFunc& get_original_coordinate) {
@@ -1067,9 +1069,9 @@ void ResizeBiCubic(int64_t batch_size,
 
 template <typename T>
 Status Upsample<T>::BaseCompute(OpKernelContext* context,
-                                const std::vector<float>& roi,
-                                const std::vector<float>& scales,
-                                const gsl::span<const int64_t>& output_dims) const {
+                                gsl::span<const float> roi,
+                                gsl::span<const float> scales,
+                                gsl::span<const int64_t> output_dims) const {
   const auto* X = context->Input<Tensor>(0);
   auto dims = X->Shape().GetDims();
   ORT_RETURN_IF_NOT(output_dims.size() == dims.size(), "Rank of input and output tensor should be same.");
@@ -1101,6 +1103,7 @@ Status Upsample<T>::BaseCompute(OpKernelContext* context,
   }
   AllocatorPtr alloc;
   ORT_RETURN_IF_ERROR(context->GetTempSpaceAllocator(&alloc));
+
   switch (mode_) {
     case UpsampleMode::NN:
       return UpsampleNearest<T>(X->Data<T>(), Y->MutableData<T>(), X->Shape(), Y->Shape(),
@@ -1115,6 +1118,17 @@ Status Upsample<T>::BaseCompute(OpKernelContext* context,
         bool is_2D = dims.size() == 2;
         bool is_nchw = true;
 
+        auto is_valid_non_negative_int32 = [](int64_t v) {
+          return v >= 0 && v <= std::numeric_limits<int32_t>::max();
+        };
+
+        int64_t batch_size_i64 = 1;
+        int64_t num_channels_i64 = 1;
+        int64_t input_height_i64 = 0;
+        int64_t input_width_i64 = 0;
+        int64_t output_height_i64 = 0;
+        int64_t output_width_i64 = 0;
+
         int32_t batch_size;
         int32_t num_channels;
         int32_t input_height;
@@ -1127,25 +1141,22 @@ Status Upsample<T>::BaseCompute(OpKernelContext* context,
         float width_scale;
 
         if (is_2D) {
-          batch_size = 1;
-          num_channels = 1;
-          input_height = static_cast<int32_t>(dims[0]);
-          input_width = static_cast<int32_t>(dims[1]);
-
-          output_height = static_cast<int32_t>(output_dims[0]);
-          output_width = static_cast<int32_t>(output_dims[1]);
+          input_height_i64 = dims[0];
+          input_width_i64 = dims[1];
+          output_height_i64 = output_dims[0];
+          output_width_i64 = output_dims[1];
 
           height_scale = scales[0];
           width_scale = scales[1];
         } else {
           if (scales[1] == 1.0f) {
-            batch_size = static_cast<int32_t>(dims[0]);
-            num_channels = static_cast<int32_t>(dims[1]);
-            input_height = static_cast<int32_t>(dims[2]);
-            input_width = static_cast<int32_t>(dims[3]);
+            batch_size_i64 = dims[0];
+            num_channels_i64 = dims[1];
+            input_height_i64 = dims[2];
+            input_width_i64 = dims[3];
 
-            output_height = static_cast<int32_t>(output_dims[2]);
-            output_width = static_cast<int32_t>(output_dims[3]);
+            output_height_i64 = output_dims[2];
+            output_width_i64 = output_dims[3];
 
             height_scale = scales[2];
             width_scale = scales[3];
@@ -1153,31 +1164,54 @@ Status Upsample<T>::BaseCompute(OpKernelContext* context,
             ORT_RETURN_IF_NOT(scales[3] == 1.0f, "4-D input with innermost scale (usually channel of NHWC) as 1.");
             is_nchw = false;
 
-            batch_size = static_cast<int32_t>(dims[0]);
-            num_channels = static_cast<int32_t>(dims[3]);
-            input_height = static_cast<int32_t>(dims[1]);
-            input_width = static_cast<int32_t>(dims[2]);
+            batch_size_i64 = dims[0];
+            num_channels_i64 = dims[3];
+            input_height_i64 = dims[1];
+            input_width_i64 = dims[2];
 
-            output_height = static_cast<int32_t>(output_dims[1]);
-            output_width = static_cast<int32_t>(output_dims[2]);
+            output_height_i64 = output_dims[1];
+            output_width_i64 = output_dims[2];
 
             height_scale = scales[1];
             width_scale = scales[2];
           }
         }
 
+        ORT_RETURN_IF_NOT(is_valid_non_negative_int32(batch_size_i64) &&
+                              is_valid_non_negative_int32(num_channels_i64) &&
+                              is_valid_non_negative_int32(input_height_i64) &&
+                              is_valid_non_negative_int32(input_width_i64) &&
+                              is_valid_non_negative_int32(output_height_i64) &&
+                              is_valid_non_negative_int32(output_width_i64),
+                          "Resize: dimensions exceed supported int32 range for CPU linear mode.");
+
+        batch_size = static_cast<int32_t>(batch_size_i64);
+        num_channels = static_cast<int32_t>(num_channels_i64);
+        input_height = static_cast<int32_t>(input_height_i64);
+        input_width = static_cast<int32_t>(input_width_i64);
+        output_height = static_cast<int32_t>(output_height_i64);
+        output_width = static_cast<int32_t>(output_width_i64);
+
+        int64_t output_hw = 0;
+        ORT_RETURN_IF_NOT(SafeMultiply(output_height_i64, output_width_i64, output_hw),
+                          "Resize: output height*width overflows int64.");
+
+        int64_t output_hwc = 0;
+        ORT_RETURN_IF_NOT(SafeMultiply(output_hw, num_channels_i64, output_hwc),
+                          "Resize: output height*width*channels overflows int64.");
+
         if (is_nchw) {
           if (antialias_) {
             UpsampleBilinearAntiAlias(batch_size, num_channels, input_height, input_width, output_height, output_width,
                                       height_scale, width_scale, roi, use_extrapolation_, extrapolation_value_, exclude_outside_,
                                       X, Y->MutableData<T>(), alloc, get_original_coordinate_,
-                                      output_height * output_width > 64 ? context->GetOperatorThreadPool() : nullptr);
+                                      output_hw > 64 ? context->GetOperatorThreadPool() : nullptr);
           } else {
             UpsampleBilinear(batch_size, num_channels, input_height, input_width, output_height, output_width,
                              height_scale, width_scale, roi,
                              use_extrapolation_, extrapolation_value_, X->Data<T>(),
                              Y->MutableData<T>(), alloc, get_original_coordinate_,
-                             output_height * output_width > 64 ? context->GetOperatorThreadPool() : nullptr);
+                             output_hw > 64 ? context->GetOperatorThreadPool() : nullptr);
           }
         } else {
           if (use_extrapolation_) {
@@ -1185,7 +1219,7 @@ Status Upsample<T>::BaseCompute(OpKernelContext* context,
               NhwcUpsampleBilinearAntiAlias(batch_size, num_channels, input_height, input_width, output_height, output_width,
                                             height_scale, width_scale, roi, use_extrapolation_, extrapolation_value_, exclude_outside_,
                                             X, Y->MutableData<T>(), alloc, get_original_coordinate_,
-                                            output_height * output_width > 64 ? context->GetOperatorThreadPool() : nullptr);
+                                            output_hw > 64 ? context->GetOperatorThreadPool() : nullptr);
             } else {
               if (!is_2D &&
                   (Y->GetElementType() == ONNX_NAMESPACE::TensorProto_DataType_UINT8 ||
@@ -1194,13 +1228,13 @@ Status Upsample<T>::BaseCompute(OpKernelContext* context,
                     batch_size, num_channels, input_height, input_width, output_height, output_width,
                     height_scale, width_scale, roi, extrapolation_value_, X->Data<T>(), Y->MutableData<T>(),
                     alloc, get_original_coordinate_,
-                    output_height * output_width * num_channels > 64 ? context->GetOperatorThreadPool() : nullptr);
+                    output_hwc > 64 ? context->GetOperatorThreadPool() : nullptr);
               } else {
                 NhwcUpsampleBilinear<T, true>(
                     batch_size, num_channels, input_height, input_width, output_height, output_width,
                     height_scale, width_scale, roi, extrapolation_value_, X->Data<T>(), Y->MutableData<T>(),
                     alloc, get_original_coordinate_,
-                    output_height * output_width * num_channels > 64 ? context->GetOperatorThreadPool() : nullptr);
+                    output_hwc > 64 ? context->GetOperatorThreadPool() : nullptr);
               }
             }
           } else {
@@ -1208,7 +1242,7 @@ Status Upsample<T>::BaseCompute(OpKernelContext* context,
               NhwcUpsampleBilinearAntiAlias(batch_size, num_channels, input_height, input_width, output_height, output_width,
                                             height_scale, width_scale, roi, use_extrapolation_, extrapolation_value_, exclude_outside_,
                                             X, Y->MutableData<T>(), alloc, get_original_coordinate_,
-                                            output_height * output_width > 64 ? context->GetOperatorThreadPool() : nullptr);
+                                            output_hw > 64 ? context->GetOperatorThreadPool() : nullptr);
             } else {
               if (!is_2D &&
                   (Y->GetElementType() == ONNX_NAMESPACE::TensorProto_DataType_UINT8 ||
@@ -1217,13 +1251,13 @@ Status Upsample<T>::BaseCompute(OpKernelContext* context,
                     batch_size, num_channels, input_height, input_width, output_height, output_width,
                     height_scale, width_scale, roi, extrapolation_value_, X->Data<T>(), Y->MutableData<T>(),
                     alloc, get_original_coordinate_,
-                    output_height * output_width * num_channels > 64 ? context->GetOperatorThreadPool() : nullptr);
+                    output_hwc > 64 ? context->GetOperatorThreadPool() : nullptr);
               } else {
                 NhwcUpsampleBilinear<T, false>(
                     batch_size, num_channels, input_height, input_width, output_height, output_width,
                     height_scale, width_scale, roi, extrapolation_value_, X->Data<T>(), Y->MutableData<T>(),
                     alloc, get_original_coordinate_,
-                    output_height * output_width * num_channels > 64 ? context->GetOperatorThreadPool() : nullptr);
+                    output_hwc > 64 ? context->GetOperatorThreadPool() : nullptr);
               }
             }
           }
@@ -1243,20 +1277,24 @@ Status Upsample<T>::BaseCompute(OpKernelContext* context,
         const int64_t output_height = is_3D ? output_dims[1] : output_dims[3];
         const int64_t output_width = is_3D ? output_dims[2] : output_dims[4];
 
+        int64_t output_hw = 0;
+        ORT_RETURN_IF_NOT(SafeMultiply(output_height, output_width, output_hw),
+                          "Resize: output height*width overflows int64.");
+
         if (antialias_) {
           UpsampleTrilinearAntiAlias(batch_size, num_channels, input_depth, input_height, input_width,
                                      output_depth, output_height, output_width,
                                      is_3D ? scales[0] : scales[2], is_3D ? scales[1] : scales[3],
                                      is_3D ? scales[2] : scales[4], roi, use_extrapolation_, extrapolation_value_,
                                      exclude_outside_, X, Y->MutableData<T>(), alloc, get_original_coordinate_,
-                                     output_height * output_width > 64 ? context->GetOperatorThreadPool() : nullptr);
+                                     output_hw > 64 ? context->GetOperatorThreadPool() : nullptr);
         } else {
           UpsampleTrilinear(batch_size, num_channels, input_depth, input_height, input_width,
                             output_depth, output_height, output_width,
                             is_3D ? scales[0] : scales[2], is_3D ? scales[1] : scales[3],
                             is_3D ? scales[2] : scales[4], roi, use_extrapolation_, extrapolation_value_,
                             X->Data<T>(), Y->MutableData<T>(), alloc, get_original_coordinate_,
-                            output_height * output_width > 64 ? context->GetOperatorThreadPool() : nullptr);
+                            output_hw > 64 ? context->GetOperatorThreadPool() : nullptr);
         }
         return Status::OK();
       } else {
@@ -1288,6 +1326,7 @@ Status Upsample<T>::BaseCompute(OpKernelContext* context,
       const int64_t output_width = is_2D ? output_dims[1] : (is_nchw ? output_dims[3] : output_dims[2]);
       const float height_scale = is_2D ? scales[0] : (is_nchw ? scales[2] : scales[1]);
       const float width_scale = is_2D ? scales[1] : (is_nchw ? scales[3] : scales[2]);
+      const bool is_upsampling = height_scale >= 1.0f && width_scale >= 1.0f;
 
       if (antialias_) {
         if (!is_nchw) {
@@ -1303,6 +1342,14 @@ Status Upsample<T>::BaseCompute(OpKernelContext* context,
                                  Y->MutableData<T>(), alloc, get_original_coordinate_,
                                  output_height * output_width * num_channels > 64 ? context->GetOperatorThreadPool() : nullptr);
         }
+      } else if (!is_nchw && is_upsampling) {
+        // Antialiasing has no effect during image upsampling, so the antialiasing logic can be reused as-is.
+        // TODO(yilyu): Benchmark whether is_nchw with upscaling should use ResizeBiCubicAntiAlias or ResizeBiCubic.
+        NhwcResizeBiCubicAntiAlias(batch_size, num_channels, input_height, input_width, output_height, output_width,
+                                   height_scale, width_scale, cubic_coeff_a_, use_extrapolation_,
+                                   extrapolation_value_, exclude_outside_, roi, X,
+                                   Y->MutableData<T>(), alloc, get_original_coordinate_,
+                                   output_height * output_width * num_channels > 64 ? context->GetOperatorThreadPool() : nullptr);
       } else {
         ResizeBiCubic(batch_size, num_channels, input_height, input_width, output_height, output_width,
                       height_scale, width_scale, cubic_coeff_a_, use_extrapolation_,
@@ -1327,7 +1374,7 @@ Status Upsample<T>::Compute(OpKernelContext* context) const {
   // Initialize the roi array to all zeros as this will be the most common case
   // Roi data is needed only when coordinate transformation mode is set to tf_crop_and_resize
   // for all other cases we need a 0 initialized roi array
-  std::vector<float> roi_array(roi_);
+  InlinedVector<float> roi_array(roi_);
 
   if (!roi_cached_) {
     bool use_default_roi = true;
@@ -1353,7 +1400,7 @@ Status Upsample<T>::Compute(OpKernelContext* context) const {
 
   ComputeROIWithAxes(roi_array, input_dims.size());
   // Get scales data
-  std::vector<float> scales_array(input_dims.size());
+  InlinedVector<float> scales_array(input_dims.size());
 
   if (OpKernel::Node().InputDefs().size() == 1) {
     // Compute output shape from scales and input dims

@@ -4,6 +4,7 @@
 #include "gtest/gtest.h"
 #include "test/providers/provider_test_utils.h"
 #include "test/util/include/default_providers.h"
+#include "test/common/trt_op_test_utils.h"
 
 namespace onnxruntime {
 namespace test {
@@ -90,9 +91,8 @@ TEST(UpsampleOpTest, NhwcUpsampleOpNearestTest) {
   test.AddOutput<float>("Y", {N, (int64_t)(H * scales[1]), (int64_t)(W * scales[2]), C}, Y);
   // CUDA: result mismatch due to not implementing NHWC support
   // TensorRT: results mismatch
-  // ROCm: results mismatch
   test.Run(OpTester::ExpectResult::kExpectSuccess, "",
-           {kCudaExecutionProvider, kTensorrtExecutionProvider, kRocmExecutionProvider});
+           {kCudaExecutionProvider, kTensorrtExecutionProvider});
 }
 
 TEST(UpsampleOpTest, UpsampleOpNearestTest_int32) {
@@ -173,10 +173,8 @@ TEST(UpsampleOpTest, NhwcUpsampleOpNearestTest_int32) {
 
   test.AddOutput<int32_t>("Y", {N, (int64_t)(H * scales[1]), (int64_t)(W * scales[2]), C}, Y);
   // CUDA: result mismatch due to not implementing NHWC support
-  // TensorRT: results mismatch
-  // ROCm: results mismatch
   test.Run(OpTester::ExpectResult::kExpectSuccess, "",
-           {kCudaExecutionProvider, kTensorrtExecutionProvider, kRocmExecutionProvider});
+           {kCudaExecutionProvider, kTensorrtExecutionProvider});
 }
 
 TEST(UpsampleOpTest, UpsampleOpNearestTest_uint8) {
@@ -258,9 +256,8 @@ TEST(UpsampleOpTest, NhwcUpsampleOpNearestTest_uint8) {
   test.AddOutput<uint8_t>("Y", {N, (int64_t)(H * scales[1]), (int64_t)(W * scales[2]), C}, Y);
   // CUDA: result mismatch due to not implementing NHWC support
   // TensorRT: results mismatch
-  // ROCm: results mismatch
   test.Run(OpTester::ExpectResult::kExpectSuccess, "",
-           {kCudaExecutionProvider, kTensorrtExecutionProvider, kRocmExecutionProvider});
+           {kCudaExecutionProvider, kTensorrtExecutionProvider});
 }
 
 TEST(UpsampleOpTest, UpsampleOpNearest2XTest) {
@@ -334,9 +331,8 @@ TEST(UpsampleOpTest, NhwcUpsampleOpNearest2XTest) {
   test.AddOutput<float>("Y", {N, (int64_t)(H * scales[1]), (int64_t)(W * scales[2]), C}, Y);
   // CUDA: result mismatch due to not implementing NHWC support
   // TensorRT: results mismatch
-  // ROCm: results mismatch
   test.Run(OpTester::ExpectResult::kExpectSuccess, "",
-           {kCudaExecutionProvider, kTensorrtExecutionProvider, kRocmExecutionProvider});
+           {kCudaExecutionProvider, kTensorrtExecutionProvider});
 }
 
 TEST(UpsampleOpTest, UpsampleOpNearest222XTest) {
@@ -440,9 +436,8 @@ TEST(UpsampleOpTest, NhwcUpsampleOpNearest222XTest) {
   test.AddOutput<float>("Y", {(int64_t)(N * scales[0]), (int64_t)(H * scales[1]), (int64_t)(W * scales[2]), C}, Y);
   // CUDA: result mismatch due to not implementing NHWC support
   // TensorRT: results mismatch
-  // ROCm: results mismatch
   test.Run(OpTester::ExpectResult::kExpectSuccess, "",
-           {kCudaExecutionProvider, kTensorrtExecutionProvider, kRocmExecutionProvider});
+           {kCudaExecutionProvider, kTensorrtExecutionProvider});
 }
 
 TEST(UpsampleOpTest, UpsampleOpNearest15XTest) {
@@ -512,9 +507,8 @@ TEST(UpsampleOpTest, NhwcUpsampleOpNearest15XTest) {
   test.AddOutput<float>("Y", {N, (int64_t)(H * scales[1]), (int64_t)(W * scales[2]), C}, Y);
   // CUDA: result mismatch due to not implementing NHWC support
   // TensorRT: results mismatch
-  // ROCm: results mismatch
   test.Run(OpTester::ExpectResult::kExpectSuccess, "",
-           {kCudaExecutionProvider, kTensorrtExecutionProvider, kRocmExecutionProvider});
+           {kCudaExecutionProvider, kTensorrtExecutionProvider});
 }
 
 TEST(UpsampleOpTest, UpsampleOpNearestTest_NoScale) {
@@ -614,9 +608,8 @@ TEST(UpsampleOpTest, NhwcUpsampleOpNearest2XTest_int32) {
   test.AddOutput<int32_t>("Y", {N, (int64_t)(H * scales[1]), (int64_t)(W * scales[2]), C}, Y);
   // CUDA: result mismatch due to not implementing NHWC support
   // TensorRT: results mismatch
-  // ROCm: results mismatch
   test.Run(OpTester::ExpectResult::kExpectSuccess, "",
-           {kCudaExecutionProvider, kTensorrtExecutionProvider, kRocmExecutionProvider});
+           {kCudaExecutionProvider, kTensorrtExecutionProvider});
 }
 
 TEST(UpsampleOpTest, UpsampleOp4DBilinearTest) {
@@ -690,9 +683,8 @@ TEST(UpsampleOpTest, NhwcUpsampleOp4D1CBilinearTest) {
   test.AddOutput<float>("Y", {N, (int64_t)(H * scales[1]), (int64_t)(W * scales[2]), C}, Y);
   // CUDA: result mismatch due to not implementing NHWC support
   // TensorRT: results mismatch
-  // ROCm: results mismatch
   test.Run(OpTester::ExpectResult::kExpectSuccess, "",
-           {kCudaExecutionProvider, kTensorrtExecutionProvider, kRocmExecutionProvider});
+           {kCudaExecutionProvider, kCudaNHWCExecutionProvider, kTensorrtExecutionProvider});
 }
 
 TEST(UpsampleOpTest, NhwcUpsampleOp4DBilinearTest) {
@@ -764,9 +756,8 @@ TEST(UpsampleOpTest, NhwcUpsampleOp4DBilinearTest) {
   test.AddOutput<float>("Y", {N, (int64_t)(H * scales[1]), (int64_t)(W * scales[2]), C}, Y);
   // CUDA: result mismatch due to not implementing NHWC support
   // TensorRT: results mismatch
-  // ROCm: results mismatch
   test.Run(OpTester::ExpectResult::kExpectSuccess, "",
-           {kCudaExecutionProvider, kTensorrtExecutionProvider, kRocmExecutionProvider});
+           {kCudaExecutionProvider, kCudaNHWCExecutionProvider, kTensorrtExecutionProvider});
 }
 
 TEST(UpsampleOpTest, UpsampleOp2DBilinearTest) {
@@ -884,9 +875,8 @@ TEST(UpsampleOpTest, NhwcUpsampleOp4DBilinearTest_int32) {
   test.AddOutput<int32_t>("Y", {N, (int64_t)(H * scales[1]), (int64_t)(W * scales[2]), C}, Y);
   // CUDA: result mismatch due to not implementing NHWC support
   // TensorRT: results mismatch
-  // ROCm: results mismatch
   test.Run(OpTester::ExpectResult::kExpectSuccess, "",
-           {kCudaExecutionProvider, kTensorrtExecutionProvider, kRocmExecutionProvider});
+           {kCudaExecutionProvider, kCudaNHWCExecutionProvider, kTensorrtExecutionProvider});
 }
 
 TEST(UpsampleOpTest, UpsampleOpNearestTest_1D) {
@@ -939,7 +929,9 @@ TEST(UpsampleOpTest, UpsampleOpNearest2XTest_opset9) {
       7, 7, 9, 9};
 
   test.AddOutput<int32_t>("Y", {N, C, (int64_t)(H * scales[2]), (int64_t)(W * scales[3])}, Y);
-  test.Run();
+
+  // TRT: segmentation fault in A100
+  test.Run(OpTester::ExpectResult::kExpectSuccess, "", ExcludeTrtOnA100());
 }
 
 TEST(UpsampleOpTest, NhwcUpsampleOpNearest2XTest_opset9) {
@@ -982,9 +974,8 @@ TEST(UpsampleOpTest, NhwcUpsampleOpNearest2XTest_opset9) {
   test.AddOutput<int32_t>("Y", {N, (int64_t)(H * scales[1]), (int64_t)(W * scales[2]), C}, Y);
   // CUDA: result mismatch due to not implementing NHWC support
   // TensorRT: results mismatch
-  // ROCm: results mismatch
   test.Run(OpTester::ExpectResult::kExpectSuccess, "",
-           {kCudaExecutionProvider, kTensorrtExecutionProvider, kRocmExecutionProvider});
+           {kCudaExecutionProvider, kTensorrtExecutionProvider});
 }
 }  // namespace test
 }  // namespace onnxruntime

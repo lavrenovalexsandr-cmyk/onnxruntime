@@ -3,6 +3,11 @@
 
 #pragma once
 
+#include <gsl/gsl>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
 // implementation details of the transpose optimizer API defined in optimizer_api.h.
 // This exposes some internals so they can be extended as needed.
 #include "optimizer_api.h"
@@ -20,6 +25,7 @@ struct HandlerArgs {
   const std::vector<int64_t>& perm_inv;  // inverse of perm.
   // Cached result from calling HandlerInfo.transposible_inputs_fn
   std::vector<size_t>& transposible_inputs;
+  const std::unordered_set<std::string>& outputs_leading_to_transpose;
 };
 
 // Each op handler points to a (potentially shared) function for determining which input indices are eligible for
@@ -35,6 +41,8 @@ struct HandlerInfo {
   // Does the handler have to transpose outputs? Used for cost estimation.
   bool transposes_outputs = true;
 };
+
+using NodeIdToInputIdxsMap = std::unordered_map<int64_t, std::vector<size_t>>;
 
 struct OptimizerCtx {
   int64_t opset;
@@ -54,7 +62,7 @@ struct OptimizerCtx {
 /// <returns>{0}</returns>
 inline std::vector<size_t> FirstInput(OptimizerCtx&, api::NodeRef&) { return {0}; }
 
-std::vector<int64_t> InvertPerm(const std::vector<int64_t>& perm);
+std::vector<int64_t> InvertPerm(gsl::span<const int64_t> perm);
 
 // Transpose all inputs and all outputs
 bool HandleSimpleNode(HandlerArgs& args);
@@ -65,8 +73,13 @@ bool HandleSimpleNodeBroadcast(HandlerArgs& args);
 // Transposes all inputs and all outputs. Updates axis attribute.
 bool HandleSimpleNodeWithAxis(HandlerArgs& args, std::optional<int64_t> default_axis = std::nullopt);
 
+bool HandleConcat(HandlerArgs& args);
+bool HandleSoftHardMax(HandlerArgs& args);
+
 // base handlers that are used by extended handlers. add from transpose_optimizer.cc as needed.
 bool HandleReduceOps(HandlerArgs& args);
+bool HandleReshape(HandlerArgs& args);
+bool HandleResize([[maybe_unused]] HandlerArgs& args);
 
 void TransposeInput(api::GraphRef& graph, api::NodeRef& node, size_t i,
                     const std::vector<int64_t>& perm,
@@ -106,4 +119,14 @@ std::vector<int64_t> ChannelFirstToLastPerm(size_t rank);
 /// <param name="rank">Rank of the tensor</param>
 /// <returns>perm attribute to transpose from channel last to channel first. Ex: [0, 3, 1, 2]</returns>
 std::vector<int64_t> ChannelLastToFirstPerm(size_t rank);
+
+/// <summary>
+/// Updates the axis attribute of QuantizeLinear or DequantizeLinear operators according to the
+/// provided transposition permutation. Only applies to per-axis (de)quantization.
+/// </summary>
+/// <param name="graph">The graph containing the node</param>
+/// <param name="perm">The transpose permutation</param>
+/// <param name="node">The QuantizeLinear or DequantizeLinear node</param>
+/// <returns>True if the axis attribute remains valid</returns>
+bool TransposeQuantizeDequantizeAxis(const api::GraphRef& graph, const std::vector<int64_t>& perm, api::NodeRef& node);
 }  // namespace onnx_transpose_optimization

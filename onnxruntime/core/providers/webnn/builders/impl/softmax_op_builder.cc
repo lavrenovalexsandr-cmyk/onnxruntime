@@ -2,7 +2,6 @@
 // Copyright (c) Intel Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-#include "core/common/safeint.h"
 #include "core/providers/common.h"
 #include "core/providers/shared/utils/utils.h"
 #include "core/providers/webnn/builders/helper.h"
@@ -19,11 +18,6 @@ class SoftmaxOpBuilder : public BaseOpBuilder {
  private:
   Status AddToModelBuilderImpl(ModelBuilder& model_builder, const Node& node,
                                const logging::Logger& logger) const override ORT_MUST_USE_RESULT;
-
-  // Operator support related.
- private:
-  bool IsOpSupportedImpl(const InitializedTensorSet& /* initializers */, const Node& node,
-                         const WebnnDeviceType /* device_type */, const logging::Logger& logger) const override;
 };
 
 Status SoftmaxOpBuilder::AddToModelBuilderImpl(ModelBuilder& model_builder,
@@ -31,59 +25,54 @@ Status SoftmaxOpBuilder::AddToModelBuilderImpl(ModelBuilder& model_builder,
                                                const logging::Logger& logger) const {
   const auto& input_defs = node.InputDefs();
   emscripten::val input = model_builder.GetOperand(node.InputDefs()[0]->Name());
-  emscripten::val output = emscripten::val::object();
   std::vector<int64_t> input_shape;
   ORT_RETURN_IF_NOT(GetShape(*input_defs[0], input_shape, logger), "Cannot get shape");
   const auto input_size = input_shape.size();
-  // WebNN Softmax only support 2d input shape, reshape input to 2d.
-  if (input_size != 2) {
-    int32_t new_shape_0 = SafeInt<int32_t>(input_shape.data()[0]);
-    for (size_t i = 1; i < input_size - 1; i++) {
-      new_shape_0 *= input_shape.data()[i];
-    }
+
+  emscripten::val options = emscripten::val::object();
+
+  NodeAttrHelper helper(node);
+  const auto since_version = node.SinceVersion();
+  const int32_t default_axis = since_version < 13 ? 1 : -1;
+  int32_t axis = helper.Get("axis", default_axis);
+  axis = SafeInt<int32_t>(HandleNegativeAxis(axis, input_size));
+
+  // Prior to opset 13, Softmax operates with different semantics compared to opset 13 and later.
+  // Specifically, it normalizes over the flattened range of dimensions starting from the specified
+  // axis to the last dimension.
+  // In contrast, WebNN's softmax aligns with the behavior introduced in opset 13 and later.
+  // To handle the differences for earlier opsets, a reshape operation can be applied if necessary.
+  const bool do_reshape = since_version < 13 && axis != SafeInt<int32_t>(input_size - 1);
+  std::vector<uint32_t> input_shape_uint32;
+  if (do_reshape) {
+    input_shape_uint32 = GetNarrowedIntFromInt64<uint32_t>(input_shape);
+    // Need to reshape the input to 2D tensor with new shape [M, N].
+    // M = d0*d1*...*d(axis-1), N = d(axis)*...*d(n-1)
+    const auto M = Product(std::vector<uint32_t>(input_shape_uint32.begin(), input_shape_uint32.begin() + axis));
+    const auto N = Product(std::vector<uint32_t>(input_shape_uint32.begin() + axis, input_shape_uint32.end()));
     emscripten::val new_shape = emscripten::val::array();
-    new_shape.call<void>("push", new_shape_0);
-    new_shape.call<void>("push", static_cast<int32_t>(input_shape.back()));
-    input = model_builder.GetBuilder().call<emscripten::val>("reshape", input, new_shape);
+    new_shape.set(0, M);
+    new_shape.set(1, N);
+
+    options.set("label", node.Name() + "_reshape_input");
+    input = model_builder.GetBuilder().call<emscripten::val>("reshape", input, new_shape, options);
+    // Apply softmax along the last dimension (N).
+    axis = 1;
   }
-  output = model_builder.GetBuilder().call<emscripten::val>("softmax", input);
-  // Reshape output to the same shape of input.
-  if (input_size != 2) {
-    emscripten::val new_shape = emscripten::val::array();
-    for (size_t i = 0; i < input_size; i++) {
-      new_shape.call<void>("push", static_cast<int32_t>(input_shape[i]));
-    }
-    output = model_builder.GetBuilder().call<emscripten::val>("reshape", output, new_shape);
+
+  options.set("label", node.Name());
+  emscripten::val output = model_builder.GetBuilder().call<emscripten::val>("softmax", input, axis, options);
+
+  if (do_reshape) {
+    // Softmax has the same output shape as input shape.
+    // Reshape the output back to the original input shape.
+    options.set("label", node.Name() + "_reshape_output");
+    output = model_builder.GetBuilder().call<emscripten::val>(
+        "reshape", output, emscripten::val::array(input_shape_uint32), options);
   }
+
   model_builder.AddOperand(node.OutputDefs()[0]->Name(), std::move(output));
   return Status::OK();
-}
-
-// Operator support related.
-
-bool SoftmaxOpBuilder::IsOpSupportedImpl(const InitializedTensorSet& /* initializers */,
-                                         const Node& node,
-                                         const WebnnDeviceType /* device_type */,
-                                         const logging::Logger& logger) const {
-  const auto& input_defs = node.InputDefs();
-  std::vector<int64_t> input_shape;
-  if (!GetShape(*input_defs[0], input_shape, logger))
-    return false;
-  const auto input_size = input_shape.size();
-  if (input_size < 2) {
-    LOGS(logger, VERBOSE) << "SoftMax only support input size >= 2d shape, input is "
-                          << input_size << "d shape";
-    return false;
-  }
-  NodeAttrHelper helper(node);
-  const int32_t axis = helper.Get("axis", 1);
-  // WebNN softmax only support input axis 1
-  if (axis != 1 && axis != -1) {
-    LOGS(logger, VERBOSE) << "SoftMax only support axis 1 or -1, input axis: " << axis;
-    return false;
-  }
-
-  return true;
 }
 
 void CreateSoftmaxOpBuilder(const std::string& op_type, OpBuilderRegistrations& op_registrations) {

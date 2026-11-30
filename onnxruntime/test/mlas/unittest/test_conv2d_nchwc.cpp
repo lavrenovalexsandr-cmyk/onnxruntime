@@ -4,11 +4,6 @@
 #include "test_conv2d_nchwc.h"
 #include "test_conv2d_fixture.h"
 
-template <>
-MlasNchwcConv2DTest<false>* MlasTestFixture<MlasNchwcConv2DTest<false>>::mlas_tester(nullptr);
-template <>
-MlasNchwcConv2DTest<true>* MlasTestFixture<MlasNchwcConv2DTest<true>>::mlas_tester(nullptr);
-
 static size_t Conv2dNchwcRegistLongExecute() {
   size_t count = 0;
 
@@ -17,6 +12,14 @@ static size_t Conv2dNchwcRegistLongExecute() {
     if (GetMlasThreadPool() != nullptr) {
       count += MlasLongExecuteTests<MlasNchwcConv2DTest<true>>::RegisterLongExecute();
     }
+#if defined(__aarch64__) && defined(__linux__)
+    if (MlasBf16AccelerationSupported()) {
+      count += MlasLongExecuteTests<MlasNchwcConv2DBf16Test<false>>::RegisterLongExecute();
+      if (GetMlasThreadPool() != nullptr) {
+        count += MlasLongExecuteTests<MlasNchwcConv2DBf16Test<true>>::RegisterLongExecute();
+      }
+    }
+#endif
   }
 
   return count;
@@ -26,10 +29,18 @@ static size_t Conv2dNchwcRegistShortExecute() {
   size_t count = 0;
 
   if (MlasNchwcGetBlockSize() > 1) {
-    count += Conv2dShortExecuteTest<MlasNchwcConv2DTest<false>>::RegisterShortExecuteTests();
+    count += Conv2dShortExecuteTest<MlasNchwcConv2DTest<false>>::RegisterShortExecuteTests(false);
     if (GetMlasThreadPool() != nullptr) {
-      count += Conv2dShortExecuteTest<MlasNchwcConv2DTest<true>>::RegisterShortExecuteTests();
+      count += Conv2dShortExecuteTest<MlasNchwcConv2DTest<true>>::RegisterShortExecuteTests(false);
     }
+#if defined(__aarch64__) && defined(__linux__)
+    if (MlasBf16AccelerationSupported()) {
+      count += Conv2dShortExecuteTest<MlasNchwcConv2DBf16Test<false>>::RegisterShortExecuteTests(false);
+      if (GetMlasThreadPool() != nullptr) {
+        count += Conv2dShortExecuteTest<MlasNchwcConv2DBf16Test<true>>::RegisterShortExecuteTests(false);
+      }
+    }
+#endif
   }
 
   return count;
