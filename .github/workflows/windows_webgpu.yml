@@ -82,7 +82,7 @@ jobs:
         working-directory: ${{ github.workspace }}
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v6
         env:
           PROCESSOR_ARCHITECTURE: x64
         with:
@@ -327,7 +327,7 @@ jobs:
         working-directory: ${{ github.workspace }}
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v6
         env:
           PROCESSOR_ARCHITECTURE: x64
         with:
